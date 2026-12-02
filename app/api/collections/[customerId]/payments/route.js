@@ -37,6 +37,7 @@ export async function POST(request, { params }) {
     typeof input?.clientPaymentId === "string" ? input.clientPaymentId : "";
   const isOfflinePayment = input?.offlinePayment === true;
   const receiptId = String(input?.receiptId ?? "").trim();
+  const receivedAtInput = String(input?.receivedAt ?? "");
   const receivedDate = String(input?.receivedDate ?? "");
   const amount = Number(input?.amountReceived);
   const remarks =
@@ -68,21 +69,36 @@ export async function POST(request, { params }) {
       { status: 400 },
     );
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(receivedDate)) {
-    return Response.json(
-      { error: "Select a valid receiving date." },
-      { status: 400 },
-    );
-  }
-  const receivedAt = new Date(`${receivedDate}T00:00:00.000Z`);
-  if (
-    Number.isNaN(receivedAt.getTime()) ||
-    receivedAt.toISOString().slice(0, 10) !== receivedDate
-  ) {
-    return Response.json(
-      { error: "Select a valid receiving date." },
-      { status: 400 },
-    );
+  let receivedAt;
+  if (receivedAtInput) {
+    receivedAt = new Date(receivedAtInput);
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(receivedAtInput) ||
+      Number.isNaN(receivedAt.getTime()) ||
+      receivedAt.toISOString() !== receivedAtInput
+    ) {
+      return Response.json(
+        { error: "Select a valid receiving date and time." },
+        { status: 400 },
+      );
+    }
+  } else {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(receivedDate)) {
+      return Response.json(
+        { error: "Select a valid receiving date and time." },
+        { status: 400 },
+      );
+    }
+    receivedAt = new Date(`${receivedDate}T00:00:00.000Z`);
+    if (
+      Number.isNaN(receivedAt.getTime()) ||
+      receivedAt.toISOString().slice(0, 10) !== receivedDate
+    ) {
+      return Response.json(
+        { error: "Select a valid receiving date and time." },
+        { status: 400 },
+      );
+    }
   }
   if (!Number.isFinite(amount) || amount <= 0) {
     return Response.json(
@@ -256,6 +272,7 @@ export async function POST(request, { params }) {
 
       const amountReceived = roundedAmount;
       const amountApplied = Math.min(balance, amountReceived);
+      const balanceAfter = roundMoney(Math.max(0, balance - amountApplied));
       const creditAdded = roundMoney(amountReceived - amountApplied);
       bill.amountReceived = roundMoney(bill.amountReceived + amountApplied);
       await bill.save({ session });
@@ -303,6 +320,7 @@ export async function POST(request, { params }) {
             amountReceived,
             amountApplied,
             creditAdded,
+            balanceAfter,
             receivedBy: access.officer?._id,
             receivedByRole: access.officer
               ? USER_ROLES.RECOVERY_OFFICER

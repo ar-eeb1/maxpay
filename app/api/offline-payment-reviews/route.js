@@ -128,6 +128,9 @@ export async function PATCH(request) {
         resolution === "APPLIED_TO_BILL"
           ? Math.min(currentBalance, review.amountReceived)
           : 0;
+      const balanceAfter = roundMoney(
+        Math.max(0, currentBalance - amountApplied),
+      );
       const creditAdded = roundMoney(review.amountReceived - amountApplied);
       if (amountApplied > 0) {
         bill.amountReceived = roundMoney(bill.amountReceived + amountApplied);
@@ -162,6 +165,7 @@ export async function PATCH(request) {
             amountReceived: review.amountReceived,
             amountApplied,
             creditAdded,
+            balanceAfter,
             receivedBy: review.receivedBy,
             receivedByRole: review.receivedByRole,
             receivedByName: review.receivedByName,

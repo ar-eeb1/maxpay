@@ -194,6 +194,7 @@ export async function GET(request) {
           {
             $match: {
               receivedAt: { $gte: range.monthStart, $lt: range.nextMonth },
+              voidedAt: null,
             },
           },
           {
@@ -213,6 +214,7 @@ export async function GET(request) {
         ]),
         Payment.find({
           receivedAt: { $gte: range.start, $lt: range.nextDay },
+          voidedAt: null,
         })
           .populate({
             path: "customer",

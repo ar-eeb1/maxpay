@@ -6,6 +6,7 @@ import { useState } from "react";
 import {
   createReceiptPng,
   downloadReceiptPng,
+  getReceiptBalance,
   shareReceiptPng,
 } from "@/lib/receiptImage";
 
@@ -31,7 +32,7 @@ function formatReceiptDate(value) {
     ? "—"
     : new Intl.DateTimeFormat(undefined, {
         dateStyle: "medium",
-        timeZone: "UTC",
+        timeStyle: "short",
       }).format(date);
 }
 
@@ -49,6 +50,7 @@ export default function ReceiptPage() {
   const payment = receiptQuery.data;
   const customer = payment?.customer;
   const bill = payment?.bill;
+  const remainingBalance = payment ? getReceiptBalance(payment) : null;
   const phone = recipient ?? customer?.cell1 ?? "";
   const whatsappNumber = phone.replace(/\D/g, "");
   const message = payment
@@ -60,6 +62,8 @@ export default function ReceiptPage() {
         `Bill: ${new Date(Date.UTC(bill.year, bill.month - 1, 1)).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}`,
         `Cash type: ${payment.transactionTypeTitle || payment.transactionTypeName}`,
         `Amount received: ${currency.format(payment.amountReceived)}`,
+        `Balance remaining: ${remainingBalance === null ? "—" : currency.format(remainingBalance)}`,
+        ...(payment.voidedAt ? ["Status: VOIDED - MARKED UNPAID"] : []),
         `Received on: ${formatReceiptDate(payment.receivedAt)}`,
       ].join("\n")
     : "";
@@ -140,14 +144,15 @@ export default function ReceiptPage() {
         </button>
         <button
           className="min-h-10 rounded-lg border border-sky-200 bg-sky-50 px-4 text-sm font-semibold text-sky-700 hover:bg-sky-100"
+          disabled={Boolean(payment.voidedAt)}
           onClick={downloadPng}
           type="button"
         >
-          Download PNG
+          {payment.voidedAt ? "PNG unavailable" : "Download PNG"}
         </button>
         <button
           className="min-h-10 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
-          disabled={isSharing}
+          disabled={isSharing || Boolean(payment.voidedAt)}
           onClick={sharePng}
           type="button"
         >
@@ -163,7 +168,7 @@ export default function ReceiptPage() {
               MaxPay
             </p>
             <h1 className="mb-0 mt-2 text-2xl font-bold text-slate-900">
-              Payment Receipt
+              {payment.voidedAt ? "Payment Receipt (Voided)" : "Payment Receipt"}
             </h1>
           </div>
           <div className="text-right">
@@ -173,6 +178,17 @@ export default function ReceiptPage() {
             </p>
           </div>
         </header>
+
+        {payment.voidedAt && (
+          <p
+            className="m-0 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-800"
+            role="status"
+          >
+            This payment was marked unpaid by {payment.voidedByName || "Admin"}{" "}
+            on {formatReceiptDate(payment.voidedAt)}. This receipt is no longer
+            valid as proof of payment.
+          </p>
+        )}
 
         <section className="grid gap-3 text-sm sm:grid-cols-2">
           <ReceiptField label="Customer" value={customer.name} />
@@ -197,12 +213,12 @@ export default function ReceiptPage() {
               timeZone: "UTC",
             })}
           />
-          <ReceiptField label="Received date" value={formatReceiptDate(payment.receivedAt)} />
+          <ReceiptField label="Received date & time" value={formatReceiptDate(payment.receivedAt)} />
           <ReceiptField label="Cash type" value={`${payment.transactionTypeTitle || payment.transactionTypeName} · ${payment.transactionChannel}`} />
           <ReceiptField label="Received by" value={payment.receivedByName || "—"} />
         </section>
 
-        <section className="grid gap-3 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-3">
+        <section className="grid gap-3 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <ReceiptField
             label="Amount received"
             value={currency.format(payment.amountReceived)}
@@ -215,6 +231,15 @@ export default function ReceiptPage() {
           <ReceiptField
             label="Added as credit"
             value={currency.format(payment.creditAdded || 0)}
+          />
+          <ReceiptField
+            label="Balance remaining"
+            value={
+              remainingBalance === null
+                ? "—"
+                : currency.format(remainingBalance)
+            }
+            strong
           />
         </section>
 

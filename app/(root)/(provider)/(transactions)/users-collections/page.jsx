@@ -144,6 +144,7 @@ async function syncQueuedPayments(accountId, queryClient) {
             expectedBalance: payment.expectedBalance,
             billId: payment.billId,
             receiptId: payment.receiptId,
+            receivedAt: payment.receivedAt,
             receivedDate: payment.receivedDate,
             amountReceived: payment.amountReceived,
             transactionTypeId: payment.transactionTypeId,
@@ -216,11 +217,21 @@ function formatDate(value) {
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
 }
 
-function getLocalDateValue(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function formatDateTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(date);
+}
+
+function getLocalDateTimeValue(date = new Date()) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 19);
 }
 
 function readBlobAsDataUrl(blob) {
@@ -280,6 +291,7 @@ function getPaymentTypeLabel(paymentType) {
 }
 
 function getPaymentStatus(payment) {
+  if (payment.voidedAt) return "VOIDED";
   if (payment.recordType === "OFFLINE_QUEUED") {
     return {
       queued: "OFFLINE_QUEUED",
@@ -331,6 +343,7 @@ function StatusBadge({ status }) {
     DISCONNECTED: "border-red-300 bg-red-50 text-red-700",
     DELETED: "border-red-300 bg-red-50 text-red-700",
     CREDIT_RETURNED: "border-emerald-300 bg-emerald-50 text-emerald-700",
+    VOIDED: "border-red-300 bg-red-50 text-red-700",
     UNPAID: "border-amber-300 bg-amber-50 text-amber-700",
     OFFLINE_QUEUED: "border-sky-300 bg-sky-50 text-sky-700",
     OFFLINE_REVIEW: "border-amber-300 bg-amber-50 text-amber-800",
@@ -345,6 +358,7 @@ function StatusBadge({ status }) {
     UNPAID: "Unpaid",
     DELETED: "Deleted",
     CREDIT_RETURNED: "Credited Back",
+    VOIDED: "Marked Unpaid",
     OFFLINE_QUEUED: "Waiting to Sync",
     OFFLINE_REVIEW: "Admin Review",
     OFFLINE_ERROR: "Sync Needs Attention",
@@ -386,6 +400,7 @@ function UserCollectionsContent() {
   const queryClient = useQueryClient();
   const { data: session } = useSession();
   const isCustomer = session?.user?.role === USER_ROLES.CUSTOMER;
+  const isAdmin = session?.user?.role === USER_ROLES.ADMIN;
   const accountId = session?.user?.id ?? "";
   const isNativeApp = useSyncExternalStore(
     subscribeToNativePlatform,
@@ -408,8 +423,9 @@ function UserCollectionsContent() {
   const [dialog, setDialog] = useState("");
   const [selectedBillId, setSelectedBillId] = useState("");
   const [receiptId, setReceiptId] = useState("");
-  const [receivedDate, setReceivedDate] = useState("");
+  const [receivedAtLocal, setReceivedAtLocal] = useState("");
   const [receivedAmount, setReceivedAmount] = useState("");
+  const [markingBillPaid, setMarkingBillPaid] = useState(false);
   const [transactionTypeId, setTransactionTypeId] = useState("");
   const [manualForm, setManualForm] = useState(null);
   const [message, setMessage] = useState("");
@@ -554,6 +570,21 @@ function UserCollectionsContent() {
       );
     },
   });
+  const markUnpaidMutation = useMutation({
+    mutationFn: (paymentId) =>
+      requestJson(
+        `/api/collections/${activeUserId}/payments/${paymentId}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["collection-user", accountId, activeUserId],
+      });
+      setMessage(
+        `Receipt ${result.payment.receiptId} marked unpaid. ${currency.format(result.balance)} is now due.`,
+      );
+    },
+  });
   const nativeSyncMutation = useMutation({
     mutationFn: async () => {
       if (!accountId) throw new Error("Sign in before syncing collection data.");
@@ -615,8 +646,7 @@ function UserCollectionsContent() {
         transactionTypeTitle: selectedTransactionType.title,
         transactionChannel: selectedTransactionType.transactionType,
         amountReceived: Number(receivedAmount),
-        receivedDate,
-        receivedAt: new Date(`${receivedDate}T00:00:00.000Z`).toISOString(),
+        receivedAt: new Date(receivedAtLocal).toISOString(),
         remarks: "",
           receivedByName: session?.user?.name ?? "Recovery Officer",
         });
@@ -765,6 +795,20 @@ function UserCollectionsContent() {
       setMessage("Recharge date removed.");
     },
   });
+  const deleteUnpaidBillMutation = useMutation({
+    mutationFn: (billId) =>
+      requestJson(`/api/collections/${activeUserId}/bills/${billId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["collection-user", accountId, activeUserId],
+      });
+      setMessage(
+        `Unpaid bill removed. ${currency.format(result.returnedCredit)} returned to customer credit.`,
+      );
+    },
+  });
 
   const searchResults = searchQuery.data ?? [];
   const offlinePayments = offlinePaymentsQuery.data ?? [];
@@ -824,7 +868,9 @@ function UserCollectionsContent() {
     nativeSyncMutation.error ??
     manualBillMutation.error ??
     rechargeMutation.error ??
-    removeRechargeDateMutation.error;
+    removeRechargeDateMutation.error ??
+    deleteUnpaidBillMutation.error ??
+    markUnpaidMutation.error;
 
   function searchUsers(event) {
     event.preventDefault();
@@ -842,12 +888,13 @@ function UserCollectionsContent() {
     setMessage("");
   }
 
-  function openPaymentDialog(billId = unpaidBills[0]?._id) {
+  function openPaymentDialog(billId = unpaidBills[0]?._id, markPaid = false) {
     const bill = unpaidBills.find((entry) => entry._id === billId);
     if (!bill || transactionTypes.length === 0) return;
     setSelectedBillId(billId);
+    setMarkingBillPaid(markPaid);
     setReceiptId(generateReceiptId());
-    setReceivedDate(getLocalDateValue());
+    setReceivedAtLocal(getLocalDateTimeValue());
     setReceivedAmount(String(bill.balance));
     setTransactionTypeId(transactionTypes[0]._id);
     setLastReceiptId("");
@@ -921,7 +968,7 @@ function UserCollectionsContent() {
     const pricing = getPricing(user, serviceType);
     setManualForm({
       serviceType,
-      paymentType: "NEW_AMOUNT",
+      paymentType: serviceType === "INTERNET" ? "RECHARGE" : "MONTHLY",
       packageFee: pricing.packageFee,
       netAmount: pricing.netAmount,
       month: currentDate.getMonth() + 1,
@@ -962,9 +1009,55 @@ function UserCollectionsContent() {
     setManualForm((current) => ({
       ...current,
       serviceType,
+      paymentType: serviceType === "INTERNET" ? "RECHARGE" : "MONTHLY",
       packageFee: pricing.packageFee,
       netAmount: pricing.netAmount,
     }));
+  }
+
+  function softDeleteUnpaidBill(bill) {
+    if (!isOnline || !isAdmin) return;
+    if (
+      !window.confirm(
+        `Soft-delete this unpaid bill? Any amount already paid or applied as credit (${currency.format(
+          Number(bill.amountReceived || 0) + Number(bill.creditApplied || 0),
+        )}) will be returned to customer credit.`,
+      )
+    ) {
+      return;
+    }
+
+    deleteUnpaidBillMutation.reset();
+    deleteUnpaidBillMutation.mutate(bill._id);
+  }
+
+  function markPaymentUnpaid(payment) {
+    if (!isOnline || !isAdmin) return;
+    const restoredAmount = Number(payment.amountApplied || 0);
+    const withdrawnCredit = Number(payment.creditAdded || 0);
+    const effects = [];
+    if (restoredAmount > 0) {
+      effects.push(
+        `${currency.format(restoredAmount)} will be added back to the unpaid bill`,
+      );
+    }
+    if (withdrawnCredit > 0) {
+      effects.push(
+        `${currency.format(withdrawnCredit)} credit will be withdrawn if it is still available`,
+      );
+    }
+    const details =
+      effects.length > 0 ? ` ${effects.join(" and ")}.` : "";
+    if (
+      !window.confirm(
+        `Mark receipt ${payment.receiptId} as unpaid?${details}`,
+      )
+    ) {
+      return;
+    }
+
+    markUnpaidMutation.reset();
+    markUnpaidMutation.mutate(payment._id);
   }
 
   const selectedBill = unpaidBills.find(
@@ -1337,7 +1430,7 @@ function UserCollectionsContent() {
                 </h2>
               </div>
               <div className="overflow-x-auto">
-                <table className="min-w-[650px] divide-y divide-slate-200 text-left">
+                <table className="min-w-[760px] divide-y divide-slate-200 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
@@ -1398,14 +1491,44 @@ function UserCollectionsContent() {
                             <StatusBadge status={bill.status} />
                           </td>
                           <td className="px-4 py-3">
-                            <button
-                              className="min-h-8 rounded-md border border-sky-200 px-3 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
-                              disabled={transactionTypes.length === 0}
-                              onClick={() => openPaymentDialog(bill._id)}
-                              type="button"
-                            >
-                              Receive
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                className="min-h-8 rounded-md border border-sky-200 px-3 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
+                                disabled={transactionTypes.length === 0}
+                                onClick={() => openPaymentDialog(bill._id)}
+                                type="button"
+                              >
+                                Receive
+                              </button>
+                              {!isCustomer && (
+                                <button
+                                  className="min-h-8 rounded-md border border-emerald-200 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                                  disabled={transactionTypes.length === 0}
+                                  onClick={() =>
+                                    openPaymentDialog(bill._id, true)
+                                  }
+                                  title="Record the full remaining balance as a payment"
+                                  type="button"
+                                >
+                                  Mark paid
+                                </button>
+                              )}
+                              {isAdmin && (
+                                <button
+                                  className="min-h-8 rounded-md border border-red-200 px-3 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                  disabled={
+                                    !isOnline ||
+                                    deleteUnpaidBillMutation.isPending
+                                  }
+                                  onClick={() => softDeleteUnpaidBill(bill)}
+                                  type="button"
+                                >
+                                  {deleteUnpaidBillMutation.isPending
+                                    ? "Removing…"
+                                    : "Delete"}
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -1473,7 +1596,7 @@ function UserCollectionsContent() {
                 </h2>
               </div>
               <div className="overflow-x-auto">
-                <table className="min-w-[1050px] divide-y divide-slate-200 text-left">
+                <table className="min-w-[1200px] divide-y divide-slate-200 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
@@ -1486,6 +1609,7 @@ function UserCollectionsContent() {
                         "Status",
                         "Remarks",
                         "Cash Type / Received By",
+                        "Options",
                       ].map((heading) => (
                         <th
                           className="whitespace-nowrap px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500"
@@ -1501,7 +1625,7 @@ function UserCollectionsContent() {
                       <tr>
                         <td
                           className="py-12 text-center text-sm text-slate-500"
-                          colSpan={9}
+                          colSpan={10}
                         >
                           Loading payment history…
                         </td>
@@ -1510,7 +1634,7 @@ function UserCollectionsContent() {
                       <tr>
                         <td
                           className="py-12 text-center text-sm text-slate-500"
-                          colSpan={9}
+                          colSpan={10}
                         >
                           No payment history.
                         </td>
@@ -1545,13 +1669,15 @@ function UserCollectionsContent() {
                             )}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
-                            {formatDate(payment.receivedAt)}
+                            {formatDateTime(payment.receivedAt)}
                           </td>
                           <td className="px-4 py-3">
                             <StatusBadge status={getPaymentStatus(payment)} />
                           </td>
                           <td className="max-w-[200px] px-4 py-3 text-[13px] text-slate-700">
-                            {payment.remarks || "—"}
+                            {payment.voidedAt
+                              ? `Marked unpaid by ${payment.voidedByName || "Admin"} on ${formatDateTime(payment.voidedAt)}`
+                              : payment.remarks || "—"}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
                             {payment.recordType === "CREDIT" ? (
@@ -1586,6 +1712,25 @@ function UserCollectionsContent() {
                               </div>
                             )}
                           </td>
+                          <td className="px-4 py-3">
+                            {isAdmin &&
+                              payment.recordType !== "CREDIT" &&
+                              payment._id &&
+                              !payment.voidedAt &&
+                              !payment.bill?.deletedAt && (
+                                <button
+                                  className="min-h-8 whitespace-nowrap rounded-md border border-amber-200 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                                  disabled={
+                                    !isOnline || markUnpaidMutation.isPending
+                                  }
+                                  onClick={() => markPaymentUnpaid(payment)}
+                                  title="Reverse this payment and restore the unpaid balance"
+                                  type="button"
+                                >
+                                  Mark unpaid
+                                </button>
+                              )}
+                          </td>
                         </tr>
                       ))
                     )}
@@ -1613,7 +1758,11 @@ function UserCollectionsContent() {
                 className="m-0 text-base font-semibold text-slate-800"
                 id="collection-dialog-title"
               >
-                {dialog === "payment" ? "Receive Payment" : "Add User Bill"}
+                {dialog === "payment"
+                  ? markingBillPaid
+                    ? "Mark Bill as Paid"
+                    : "Receive Payment"
+                  : "Add User Bill"}
               </h2>
               <p className="mb-0 mt-1 text-[13px] text-slate-500">
                 {user.name} · ID {user.userNumber ?? "—"} · {user.internetId}
@@ -1693,13 +1842,16 @@ function UserCollectionsContent() {
                     />
                   </label>
                   <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                    Receiving Date <span className="text-red-600">*</span>
+                    Receiving Date &amp; Time <span className="text-red-600">*</span>
                     <input
                       className={fieldClasses}
-                      onChange={(event) => setReceivedDate(event.target.value)}
+                      onChange={(event) =>
+                        setReceivedAtLocal(event.target.value)
+                      }
                       required
-                      type="date"
-                      value={receivedDate}
+                      step="1"
+                      type="datetime-local"
+                      value={receivedAtLocal}
                     />
                   </label>
                   <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
@@ -1725,11 +1877,13 @@ function UserCollectionsContent() {
                     </select>
                   </label>
                   <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                    Receive Amount <span className="text-red-600">*</span>
+                    {markingBillPaid ? "Full Balance" : "Receive Amount"}{" "}
+                    <span className="text-red-600">*</span>
                     <input
                       className={fieldClasses}
                       min="0.01"
                       onChange={(event) => setReceivedAmount(event.target.value)}
+                      readOnly={markingBillPaid}
                       required
                       step="0.01"
                       type="number"
@@ -1789,7 +1943,11 @@ function UserCollectionsContent() {
                     }
                     type="submit"
                   >
-                    {paymentMutation.isPending ? "Saving…" : "Receive"}
+                    {paymentMutation.isPending
+                      ? "Saving…"
+                      : markingBillPaid
+                        ? "Mark paid"
+                        : "Receive"}
                   </button>
                 </div>
               </form>

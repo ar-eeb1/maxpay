@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { isValidReceiptId } from "@/lib/receiptId";
 
 const paymentSchema = new mongoose.Schema(
   {
@@ -7,7 +8,11 @@ const paymentSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      match: [/^\d{1,32}$/, "Receipt ID must contain only digits."],
+      validate: {
+        validator: isValidReceiptId,
+        message:
+          "Receipt ID must be 10 letters/numbers or up to 32 numeric digits.",
+      },
     },
     bill: {
       type: mongoose.Schema.Types.ObjectId,
@@ -42,6 +47,7 @@ const paymentSchema = new mongoose.Schema(
     amountReceived: { type: Number, min: 0.01, required: true },
     amountApplied: { type: Number, min: 0, required: true },
     creditAdded: { type: Number, min: 0, default: 0 },
+    balanceAfter: { type: Number, min: 0, default: null },
     receivedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "RecoveryOfficer",
@@ -56,6 +62,8 @@ const paymentSchema = new mongoose.Schema(
     receivedByCell: { type: String, default: "", trim: true },
     receivedAt: { type: Date, default: Date.now, required: true },
     remarks: { type: String, trim: true, default: "" },
+    voidedAt: { type: Date, default: null },
+    voidedByName: { type: String, default: "", trim: true },
   },
   { timestamps: true },
 );

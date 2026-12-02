@@ -25,7 +25,8 @@ export async function GET(_request, { params }) {
       })
       .populate({
         path: "bill",
-        select: "serviceType paymentType month year netAmount deletedAt",
+        select:
+          "serviceType paymentType month year netAmount amountReceived creditApplied deletedAt",
       })
       .lean();
     if (!payment || !payment.customer || !payment.bill) {
