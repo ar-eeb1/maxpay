@@ -2,9 +2,15 @@
 
 import EntityPage from "@/components/EntityPage";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Capacitor } from "@capacitor/core";
 import { useSession } from "next-auth/react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { USER_ROLES } from "@/lib/userRoles";
+import {
+  createReceiptPng,
+  receiptDataUrlToBlob,
+  shareReceiptPng,
+} from "@/lib/receiptImage";
 import {
   createOfflinePayment,
   getCachedCustomerData,
@@ -81,6 +87,18 @@ function getServerConnectionStatus() {
   return true;
 }
 
+function subscribeToNativePlatform() {
+  return () => {};
+}
+
+function getNativePlatform() {
+  return Capacitor.isNativePlatform();
+}
+
+function getServerNativePlatform() {
+  return false;
+}
+
 function isNetworkFailure(error) {
   return !navigator.onLine || error instanceof TypeError;
 }
@@ -147,6 +165,35 @@ async function syncQueuedPayments(accountId, queryClient) {
   return { synced, review, failed };
 }
 
+async function downloadOfflineSnapshot(accountId) {
+  if (!accountId) {
+    throw new Error("Sign in before downloading collection data.");
+  }
+  if (!navigator.onLine) {
+    throw new Error("Connect to the internet to sync collection data.");
+  }
+
+  const snapshot = {
+    customers: [],
+    bills: [],
+    transactionTypes: [],
+    syncedAt: new Date().toISOString(),
+  };
+  let cursor = "";
+  do {
+    const page = await requestJson(
+      `/api/offline-snapshot${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+    );
+    snapshot.customers.push(...page.customers);
+    snapshot.bills.push(...page.bills);
+    snapshot.transactionTypes.push(...page.transactionTypes);
+    cursor = page.nextCursor ?? "";
+  } while (cursor);
+
+  await saveSnapshotPage(accountId, snapshot, true);
+  return snapshot;
+}
+
 function formatDate(value) {
   if (!value) return "—";
   const date = new Date(value);
@@ -178,21 +225,25 @@ function escapeHtml(value) {
   })[character]);
 }
 
-function writeOfflineReceipt(receiptWindow, payment) {
-  const rows = [
-    ["Receipt ID", payment.receiptId],
-    ["Customer", payment.customerName],
-    ["Customer ID", payment.customerNumber],
-    ["Internet ID", payment.customerInternetId],
-    ["Bill period", `${months[payment.billMonth - 1]} ${payment.billYear}`],
-    ["Service", getServiceLabel(payment.serviceType)],
-    ["Cash type", payment.transactionTypeTitle],
-    ["Amount received", currency.format(payment.amountReceived)],
-    ["Received on", payment.receivedDate],
-    ["Status", "Saved offline · pending sync"],
-  ];
+function writeOfflineReceipt(receiptWindow, payment, imageDataUrl) {
+  const receiptId = escapeHtml(payment.receiptId);
+  const customerName = escapeHtml(payment.customerName);
+  const amount = escapeHtml(currency.format(payment.amountReceived));
+  const message = escapeHtml(
+    `MaxPay payment receipt ${payment.receiptId} for ${payment.customerName} · ${currency.format(payment.amountReceived)}`,
+  );
+  const imageError = imageDataUrl
+    ? ""
+    : "<p role=\"alert\">The payment was saved, but its PNG could not be generated.</p>";
+  const image = imageDataUrl
+    ? `<img id="receipt-image" src="${imageDataUrl}" alt="MaxPay payment receipt ${receiptId}">`
+    : "";
+  const actions = imageDataUrl
+    ? `<a href="${imageDataUrl}" download="MaxPay-receipt-${receiptId}.png">Download PNG</a><button id="share-receipt" type="button">Share PNG</button>`
+    : "";
+  receiptWindow.document.open();
   receiptWindow.document.write(
-    `<!doctype html><html><head><title>MaxPay receipt ${escapeHtml(payment.receiptId)}</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:15px system-ui,sans-serif;color:#0f172a;margin:24px auto;max-width:680px;padding:20px}header{border-bottom:1px dashed #94a3b8;padding-bottom:16px;margin-bottom:16px}h1{font-size:22px;margin:6px 0}.brand{color:#0369a1;font-weight:800;letter-spacing:.12em}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt{font-size:11px;color:#64748b;text-transform:uppercase}dd{margin:4px 0 0;font-weight:600}.offline{background:#fffbeb;color:#92400e;padding:10px;border-radius:8px;font-size:13px}@media print{button{display:none}}</style></head><body><header><span class="brand">MAXPAY</span><h1>Payment Receipt</h1><p class="offline">This receipt is stored on this device. It will sync when internet returns.</p></header><dl>${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl><p style="border-top:1px dashed #94a3b8;padding-top:16px;text-align:center;color:#64748b">Thank you for your payment.</p><button onclick="window.print()">Print</button></body></html>`,
+    `<!doctype html><html><head><title>MaxPay receipt ${receiptId}</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:15px system-ui,sans-serif;color:#0f172a;margin:24px auto;max-width:760px;padding:20px}main{display:grid;gap:16px}img{display:block;width:100%;height:auto;border:1px solid #e2e8f0;border-radius:12px}nav{display:flex;flex-wrap:wrap;gap:10px}a,button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:0;border-radius:8px;background:#0284c7;color:white;padding:0 16px;font:600 14px system-ui;text-decoration:none}button{cursor:pointer}p{color:#64748b}@media print{nav{display:none}}</style></head><body data-receipt-id="${receiptId}" data-customer-name="${customerName}" data-amount="${amount}" data-share-message="${message}"><main><h1>Payment receipt</h1><p>Receipt ${receiptId} for ${customerName} · ${amount}</p>${image}${imageError}<nav>${actions}</nav><p id="share-status" aria-live="polite">Choose Share PNG and select WhatsApp, or download the image to attach it manually.</p></main><script>const image=document.getElementById("receipt-image");const button=document.getElementById("share-receipt");if(button){button.addEventListener("click",async()=>{const {receiptId,customerName,amount,shareMessage}=document.body.dataset;const imageDataUrl=image.src;if(window.Capacitor?.isNativePlatform?.()&&window.opener){window.opener.postMessage({type:"maxpay:share-receipt-png",imageDataUrl,receiptId,customerName,amountReceived:amount},location.origin);return;}try{const blob=await(await fetch(imageDataUrl)).blob();const file=new File([blob],"MaxPay-receipt-"+receiptId+".png",{type:"image/png"});if(navigator.share&&navigator.canShare?.({files:[file]})){await navigator.share({title:"MaxPay payment receipt",text:shareMessage,files:[file]});return;}document.getElementById("share-status").textContent="Image sharing is not available here. Download the PNG and attach it in WhatsApp.";}catch(error){if(error.name!=="AbortError")document.getElementById("share-status").textContent="Unable to share the PNG. Download it and attach it in WhatsApp.";}});}</script></body></html>`,
   );
   receiptWindow.document.close();
 }
@@ -297,6 +348,11 @@ function UserCollectionsContent() {
   const { data: session } = useSession();
   const isCustomer = session?.user?.role === USER_ROLES.CUSTOMER;
   const accountId = session?.user?.id ?? "";
+  const isNativeApp = useSyncExternalStore(
+    subscribeToNativePlatform,
+    getNativePlatform,
+    getServerNativePlatform,
+  );
   const isOnline = useSyncExternalStore(
     subscribeToConnection,
     getConnectionStatus,
@@ -320,6 +376,32 @@ function UserCollectionsContent() {
   const [message, setMessage] = useState("");
   const [lastReceiptId, setLastReceiptId] = useState("");
   const [lastReceiptSynced, setLastReceiptSynced] = useState(false);
+
+  useEffect(() => {
+    async function handleReceiptShare(event) {
+      if (
+        event.origin !== window.location.origin ||
+        event.data?.type !== "maxpay:share-receipt-png" ||
+        !Capacitor.isNativePlatform() ||
+        typeof event.data.imageDataUrl !== "string"
+      ) {
+        return;
+      }
+
+      try {
+        await shareReceiptPng(receiptDataUrlToBlob(event.data.imageDataUrl), {
+          receiptId: event.data.receiptId,
+          customerName: event.data.customerName,
+        });
+      } catch (error) {
+        console.error("Unable to share payment receipt PNG:", error);
+        setMessage("Unable to open the share menu. Please try downloading the PNG.");
+      }
+    }
+
+    window.addEventListener("message", handleReceiptShare);
+    return () => window.removeEventListener("message", handleReceiptShare);
+  }, []);
 
   const searchQuery = useQuery({
     queryKey: ["collection-user-search", accountId, submittedSearch],
@@ -396,30 +478,7 @@ function UserCollectionsContent() {
     networkMode: "always",
   });
   const downloadSnapshotMutation = useMutation({
-    mutationFn: async () => {
-      if (!accountId) throw new Error("Sign in before downloading collection data.");
-      if (!navigator.onLine) throw new Error("Connect to the internet to download data.");
-
-      const snapshot = {
-        customers: [],
-        bills: [],
-        transactionTypes: [],
-        syncedAt: new Date().toISOString(),
-      };
-      let cursor = "";
-      do {
-        const page = await requestJson(
-          `/api/offline-snapshot${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
-        );
-        snapshot.customers.push(...page.customers);
-        snapshot.bills.push(...page.bills);
-        snapshot.transactionTypes.push(...page.transactionTypes);
-        cursor = page.nextCursor ?? "";
-      } while (cursor);
-
-      await saveSnapshotPage(accountId, snapshot, true);
-      return snapshot;
-    },
+    mutationFn: () => downloadOfflineSnapshot(accountId),
     onSuccess: async (snapshot) => {
       await queryClient.invalidateQueries({
         queryKey: ["offline-snapshot-at", accountId],
@@ -432,6 +491,40 @@ function UserCollectionsContent() {
       });
       setMessage(
         `Offline data saved: ${snapshot.customers.length} customers and ${snapshot.bills.length} outstanding bills.`,
+      );
+    },
+  });
+  const nativeSyncMutation = useMutation({
+    mutationFn: async () => {
+      if (!accountId) throw new Error("Sign in before syncing collection data.");
+      if (!navigator.onLine) {
+        throw new Error("Connect to the internet before syncing collection data.");
+      }
+
+      const receipts = await syncQueuedPayments(accountId, queryClient);
+      const snapshot = await downloadOfflineSnapshot(accountId);
+      return { receipts, snapshot };
+    },
+    onSuccess: async ({ receipts, snapshot }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["offline-snapshot-at", accountId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["collection-user-search", accountId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["records", "transactionType", accountId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["offline-payments", accountId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["collection-user", accountId],
+        }),
+      ]);
+      setMessage(
+        `Sync complete: ${receipts.synced} receipt(s) uploaded, ${receipts.review} awaiting Admin review, ${receipts.failed} need attention. Refreshed ${snapshot.customers.length} customers and ${snapshot.bills.length} outstanding bills.`,
       );
     },
   });
@@ -471,17 +564,32 @@ function UserCollectionsContent() {
         if (receiptWindow && !receiptWindow.closed) receiptWindow.close();
         throw error;
       }
+      let receiptImageError = false;
       if (receiptWindow && !receiptWindow.closed) {
-        writeOfflineReceipt(receiptWindow, queuedPayment);
+        try {
+          const receiptImage = await createReceiptPng(queuedPayment);
+          const imageDataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error("Unable to prepare the receipt PNG."));
+            reader.readAsDataURL(receiptImage);
+          });
+          writeOfflineReceipt(receiptWindow, queuedPayment, imageDataUrl);
+        } catch (error) {
+          console.error("Unable to generate payment receipt PNG:", error);
+          receiptImageError = true;
+          writeOfflineReceipt(receiptWindow, queuedPayment, "");
+        }
       }
 
       if (navigator.onLine) {
         await syncQueuedPayments(accountId, queryClient);
       }
       const savedPayments = await getOfflinePayments(accountId);
-      return savedPayments.find(
+      const savedPayment = savedPayments.find(
         (payment) => payment.clientPaymentId === queuedPayment.clientPaymentId,
       );
+      return savedPayment ? { ...savedPayment, receiptImageError } : savedPayment;
     },
     onSuccess: async (payment) => {
       await queryClient.invalidateQueries({
@@ -506,6 +614,9 @@ function UserCollectionsContent() {
         setMessage(
           `Receipt ${payment.receiptId} saved on this device. It will sync when internet returns.`,
         );
+      }
+      if (payment.receiptImageError) {
+        setMessage((current) => `${current} The PNG receipt could not be generated.`);
       }
     },
   });
@@ -631,6 +742,7 @@ function UserCollectionsContent() {
     paymentMutation.error ??
     downloadSnapshotMutation.error ??
     syncOfflineMutation.error ??
+    nativeSyncMutation.error ??
     manualBillMutation.error ??
     rechargeMutation.error ??
     removeRechargeDateMutation.error;
@@ -765,36 +877,78 @@ function UserCollectionsContent() {
               </div>
             </div>
             <div className="flex flex-wrap gap-2 md:justify-end">
-              <button
-                className="min-h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={
-                  !isOnline ||
-                  downloadSnapshotMutation.isPending ||
-                  snapshotMetadataQuery.isLoading
-                }
-                onClick={() => downloadSnapshotMutation.mutate()}
-                type="button"
-              >
-                {downloadSnapshotMutation.isPending
-                  ? "Downloading data…"
-                  : snapshotSavedAt
-                    ? "Refresh offline data"
-                    : "Download for offline"}
-              </button>
-              <button
-                className="min-h-10 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={
-                  !isOnline ||
-                  outstandingOfflinePayments.length === 0 ||
-                  syncOfflineMutation.isPending
-                }
-                onClick={() => syncOfflineMutation.mutate()}
-                type="button"
-              >
-                {syncOfflineMutation.isPending
-                  ? "Syncing…"
-                  : `Sync receipts${outstandingOfflinePayments.length ? ` (${outstandingOfflinePayments.length})` : ""}`}
-              </button>
+              {isNativeApp ? (
+                <button
+                  aria-label={
+                    nativeSyncMutation.isPending
+                      ? "Syncing collection data"
+                      : "Sync collection data"
+                  }
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={
+                    !isOnline ||
+                    !accountId ||
+                    nativeSyncMutation.isPending ||
+                    snapshotMetadataQuery.isLoading
+                  }
+                  onClick={() => nativeSyncMutation.mutate()}
+                  title={
+                    isOnline
+                      ? "Upload queued receipts and refresh offline data"
+                      : "Connect to the internet to sync"
+                  }
+                  type="button"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className={`size-4 ${nativeSyncMutation.isPending ? "animate-spin" : ""}`}
+                    fill="none"
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      d="M20 7v5h-5M4 17v-5h5m10-1a7 7 0 0 0-12-4L4 9m16 6-3 2a7 7 0 0 1-12-4"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                    />
+                  </svg>
+                  {nativeSyncMutation.isPending ? "Syncing…" : "Sync"}
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="min-h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={
+                      !isOnline ||
+                      downloadSnapshotMutation.isPending ||
+                      snapshotMetadataQuery.isLoading
+                    }
+                    onClick={() => downloadSnapshotMutation.mutate()}
+                    type="button"
+                  >
+                    {downloadSnapshotMutation.isPending
+                      ? "Downloading data…"
+                      : snapshotSavedAt
+                        ? "Refresh offline data"
+                        : "Download for offline"}
+                  </button>
+                  <button
+                    className="min-h-10 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={
+                      !isOnline ||
+                      outstandingOfflinePayments.length === 0 ||
+                      syncOfflineMutation.isPending
+                    }
+                    onClick={() => syncOfflineMutation.mutate()}
+                    type="button"
+                  >
+                    {syncOfflineMutation.isPending
+                      ? "Syncing…"
+                      : `Sync receipts${outstandingOfflinePayments.length ? ` (${outstandingOfflinePayments.length})` : ""}`}
+                  </button>
+                </>
+              )}
               {session.user.role === USER_ROLES.ADMIN &&
                 outstandingOfflinePayments.some(
                   (payment) => payment.status === "review",

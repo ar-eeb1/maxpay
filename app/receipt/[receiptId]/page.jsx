@@ -3,6 +3,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import { useState } from "react";
+import {
+  createReceiptPng,
+  downloadReceiptPng,
+  shareReceiptPng,
+} from "@/lib/receiptImage";
 
 const currency = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -33,6 +38,8 @@ function formatReceiptDate(value) {
 export default function ReceiptPage() {
   const { receiptId } = useParams();
   const [recipient, setRecipient] = useState(null);
+  const [shareMessage, setShareMessage] = useState("");
+  const [isSharing, setIsSharing] = useState(false);
   const receiptQuery = useQuery({
     queryKey: ["receipt", receiptId],
     queryFn: () => loadReceipt(receiptId),
@@ -60,6 +67,37 @@ export default function ReceiptPage() {
       ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`
       : "";
 
+  async function downloadPng() {
+    try {
+      const image = await createReceiptPng(payment);
+      downloadReceiptPng(image, payment.receiptId);
+      setShareMessage("Receipt PNG downloaded.");
+    } catch (error) {
+      setShareMessage(error.message || "Unable to generate the receipt PNG.");
+    }
+  }
+
+  async function sharePng() {
+    setIsSharing(true);
+    setShareMessage("");
+    try {
+      const image = await createReceiptPng(payment);
+      const shared = await shareReceiptPng(image, payment);
+      if (shared) {
+        setShareMessage("Choose WhatsApp or another app in the share menu.");
+      } else {
+        downloadReceiptPng(image, payment.receiptId);
+        setShareMessage(
+          "Receipt PNG downloaded. Attach it in WhatsApp to send the image.",
+        );
+      }
+    } catch (error) {
+      setShareMessage(error.message || "Unable to share the receipt PNG.");
+    } finally {
+      setIsSharing(false);
+    }
+  }
+
   if (receiptQuery.isLoading) {
     return <main className="p-6 text-sm text-slate-500">Loading receipt…</main>;
   }
@@ -80,6 +118,21 @@ export default function ReceiptPage() {
           type="button"
         >
           Print receipt
+        </button>
+        <button
+          className="min-h-10 rounded-lg border border-sky-200 bg-sky-50 px-4 text-sm font-semibold text-sky-700 hover:bg-sky-100"
+          onClick={downloadPng}
+          type="button"
+        >
+          Download PNG
+        </button>
+        <button
+          className="min-h-10 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+          disabled={isSharing}
+          onClick={sharePng}
+          type="button"
+        >
+          {isSharing ? "Preparing PNG…" : "Share PNG"}
         </button>
       </div>
 
@@ -181,6 +234,14 @@ export default function ReceiptPage() {
         <p className="m-0 text-xs leading-relaxed text-slate-500 sm:col-span-2">
           WhatsApp opens with a prepared message. Review and send it yourself.
         </p>
+        {shareMessage && (
+          <p
+            className="m-0 text-xs leading-relaxed text-slate-600 sm:col-span-2"
+            role="status"
+          >
+            {shareMessage}
+          </p>
+        )}
       </section>
     </main>
   );

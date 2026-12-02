@@ -1,6 +1,7 @@
 import Bill from "@/models/Bill";
 import Customer from "@/models/Customer";
 import Payment from "@/models/Payment";
+import SubLocality from "@/models/SubLocality";
 import TransactionType from "@/models/TransactionType";
 import connectDB from "@/lib/connectDB";
 import { authOptions } from "@/lib/authOptions";

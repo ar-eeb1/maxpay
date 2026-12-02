@@ -73,27 +73,30 @@ export async function POST(request) {
       }
 
       const services = serviceType === "ALL" ? BILL_SERVICE_TYPES : [serviceType];
-      const existingBill = await Bill.findOne({
+      const existingBills = await Bill.find({
+        customer: { $in: customers.map((customer) => customer._id) },
         serviceType: { $in: services },
         month,
         year,
         paymentType: "MONTHLY",
       })
         .session(session)
-        .select("_id");
-
-      if (existingBill) {
-        throw new BillingError(
-          409,
-          "BILL_ALREADY_EXISTS",
-          "A bill for this month and service already exists. No new bills were created.",
-        );
-      }
+        .select("customer serviceType");
+      const existingBillKeys = new Set(
+        existingBills.map(
+          (bill) => `${String(bill.customer)}:${bill.serviceType}`,
+        ),
+      );
 
       const bills = [];
       for (const customer of customers) {
         for (const billService of services) {
           if (!customerHasService(customer, billService)) continue;
+          if (
+            existingBillKeys.has(`${String(customer._id)}:${billService}`)
+          ) {
+            continue;
+          }
           const { packageFee, netAmount } = getCustomerCharge(
             customer,
             billService,
@@ -112,6 +115,14 @@ export async function POST(request) {
             creditApplied,
           });
         }
+      }
+
+      if (bills.length === 0) {
+        throw new BillingError(
+          409,
+          "BILL_ALREADY_EXISTS",
+          "Bills already exist for all matching users and services. No new bills were created.",
+        );
       }
 
       const customerIds = new Set(

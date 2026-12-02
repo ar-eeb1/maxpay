@@ -1,0 +1,10 @@
+{
+  "appId": "com.maxpay.app",
+  "appName": "MaxPay",
+  "webDir": "www",
+  "server": {
+    "url": "https://maxnetpay.vercel.app/",
+    "cleartext": false,
+    "errorPath": "offline.html"
+  }
+}

@@ -6,10 +6,34 @@ import {
   UserAccountError,
 } from "@/lib/userAuth";
 import {
+  BillingError,
+  createBillWithCredit,
+  customerHasService,
+  getCustomerCharge,
+} from "@/lib/billing";
+import {
   pickUserFields,
   populateUser,
   populateUsers,
 } from "@/lib/usersApi";
+
+const CUSTOMER_BILL_POPULATE = [
+  { path: "internetPackage", select: "salePrice" },
+  { path: "cablePackage", select: "salePrice" },
+  { path: "sublocality", select: "sublocalityName" },
+];
+
+function getCurrentBillingPeriod() {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(new Date());
+  return {
+    month: Number(parts.find((part) => part.type === "month")?.value),
+    year: Number(parts.find((part) => part.type === "year")?.value),
+  };
+}
 
 export async function GET() {
   try {
@@ -46,6 +70,32 @@ export async function POST(request) {
         pickUserFields(submittedData),
         { session },
       );
+      if (record.status === "ACTIVE") {
+        const customer = await Customer.findById(record._id)
+          .populate(CUSTOMER_BILL_POPULATE)
+          .session(session);
+        const { month, year } = getCurrentBillingPeriod();
+
+        for (const serviceType of ["INTERNET", "CABLE"]) {
+          if (!customerHasService(customer, serviceType)) continue;
+          const { packageFee, netAmount } = getCustomerCharge(
+            customer,
+            serviceType,
+          );
+          await createBillWithCredit(
+            {
+              customer,
+              serviceType,
+              paymentType: "MONTHLY",
+              month,
+              year,
+              packageFee,
+              netAmount,
+            },
+            session,
+          );
+        }
+      }
       await syncLinkedUserAccount({
         role: "CUSTOMER",
         referenceField: "customer",
@@ -65,6 +115,12 @@ export async function POST(request) {
   } catch (error) {
     if (error instanceof UserAccountError) {
       return Response.json({ error: error.message }, { status: error.status });
+    }
+    if (error instanceof BillingError) {
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: error.status },
+      );
     }
     if (error?.code === 11000) {
       return Response.json(

@@ -1,37 +1,54 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import {
+  ArrowUpRight,
+  Banknote,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  CircleDollarSign,
+  Clock,
+  HandCoins,
+  Inbox,
+  Landmark,
+  Plus,
+  Receipt,
+  Search,
+  ShieldAlert,
+  UserCheck,
+  UserX,
+  Users,
+  Wallet,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import SidebarProvider from "@/components/SidebarProvider";
 import { getNavigationPath } from "@/lib/paths";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-
 const currency = new Intl.NumberFormat(undefined, {
   style: "currency",
   currency: "PKR",
   maximumFractionDigits: 0,
 });
-
 const tabs = [
-  { id: "today", label: "Today’s Collection" },
-  { id: "operator", label: "Operators Collection" },
-  { id: "area", label: "Area Wise Today’s Collection" },
-  { id: "promise", label: "Promise Date" },
-  { id: "complaints", label: "Complain" },
-  { id: "inventory", label: "Inventory" },
-  { id: "expense", label: "Expense" },
-  { id: "sales", label: "Sales" },
-  { id: "balance-sheet", label: "Balance Sheet" },
+  { id: "today", label: "Today’s Collection", live: true },
+  { id: "operator", label: "By Operator", live: true },
+  { id: "area", label: "By Area", live: true },
+  { id: "promise", label: "Promise Date", live: false },
+  { id: "complaints", label: "Complaints", live: false },
+  { id: "inventory", label: "Inventory", live: false },
+  { id: "expense", label: "Expense", live: false },
+  { id: "sales", label: "Sales", live: false },
+  { id: "balance-sheet", label: "Balance Sheet", live: false },
 ];
-
-const cardTones = {
-  blue: "border-blue-100 bg-blue-50/60 text-blue-700",
-  green: "border-emerald-100 bg-emerald-50/60 text-emerald-700",
-  red: "border-rose-100 bg-rose-50/60 text-rose-700",
-  amber: "border-amber-100 bg-amber-50/60 text-amber-700",
-  violet: "border-violet-100 bg-violet-50/60 text-violet-700",
+const toneStyles = {
+  info: { icon: "bg-sky-50 text-sky-600", bar: "bg-sky-600" },
+  success: { icon: "bg-emerald-50 text-emerald-600", bar: "bg-emerald-600" },
+  danger: { icon: "bg-rose-50 text-rose-600", bar: "bg-rose-600" },
+  warning: { icon: "bg-amber-50 text-amber-600", bar: "bg-amber-600" },
+  violet: { icon: "bg-violet-50 text-violet-600", bar: "bg-violet-600" },
 };
-
 function localDateValue(date = new Date()) {
   return [
     date.getFullYear(),
@@ -39,21 +56,18 @@ function localDateValue(date = new Date()) {
     String(date.getDate()).padStart(2, "0"),
   ].join("-");
 }
-
 function localMonthValue(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
-
-function formatMonth(monthValue) {
-  if (!monthValue) return "";
-  const [year, month] = monthValue.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString(undefined, {
+function formatMonth(v) {
+  if (!v) return "";
+  const [y = 2000, m = 1] = v.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(undefined, {
     month: "long",
     year: "numeric",
     timeZone: "UTC",
   });
 }
-
 function formatBillMonth(month, year) {
   if (!month || !year) return "—";
   return new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString(undefined, {
@@ -62,121 +76,137 @@ function formatBillMonth(month, year) {
     timeZone: "UTC",
   });
 }
-
+function initials(name = "") {
+  return name
+    .split(" ")
+    .map((p) => p[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+}
 async function loadDashboard(date, month) {
   const params = new URLSearchParams({ date, month });
   const response = await fetch(`/api/dashboard?${params}`);
   const result = await response.json();
-  if (!response.ok) {
+  if (!response.ok)
     throw new Error(result.error || "Unable to load dashboard.");
-  }
   return result.data;
 }
-
 function groupByBill(payments) {
   const groups = new Map();
-  for (const payment of payments) {
-    if (!payment.customer || !payment.bill) continue;
-    const key = String(payment.bill._id);
-    const group = groups.get(key) ?? {
-      bill: payment.bill,
-      customer: payment.customer,
+  for (const p of payments) {
+    if (!p.customer || !p.bill) continue;
+    const key = String(p.bill._id);
+    const g = groups.get(key) ?? {
+      bill: p.bill,
+      customer: p.customer,
       amountReceived: 0,
       amountApplied: 0,
       payments: [],
     };
-    group.amountReceived += Number(payment.amountReceived) || 0;
-    group.amountApplied += Number(payment.amountApplied) || 0;
-    group.payments.push(payment);
-    groups.set(key, group);
+    g.amountReceived += Number(p.amountReceived) || 0;
+    g.amountApplied += Number(p.amountApplied) || 0;
+    g.payments.push(p);
+    groups.set(key, g);
   }
-
-  return [...groups.values()].map((group) => ({
-    ...group,
+  return [...groups.values()].map((g) => ({
+    ...g,
     previousDue: Math.max(
       0,
-      Number(group.bill.netAmount) -
-        Number(group.bill.creditApplied || 0) -
-        (Number(group.bill.amountReceived || 0) - group.amountApplied),
+      Number(g.bill.netAmount) -
+        Number(g.bill.creditApplied || 0) -
+        (Number(g.bill.amountReceived || 0) - g.amountApplied),
     ),
     remarks: [
-      ...new Set(group.payments.map((payment) => payment.remarks).filter(Boolean)),
+      ...new Set(g.payments.map((p) => p.remarks).filter(Boolean)),
     ].join(" · "),
     receivedBy: [
-      ...new Set(group.payments.map((payment) => payment.receivedByName).filter(Boolean)),
+      ...new Set(g.payments.map((p) => p.receivedByName).filter(Boolean)),
     ].join(", "),
-    receiptId: group.payments[group.payments.length - 1]?.receiptId,
+    receiptId: g.payments[g.payments.length - 1]?.receiptId,
   }));
 }
-
-function groupByOperator(payments) {
+function groupBy(payments, keyOf) {
   const groups = new Map();
-  for (const payment of payments) {
-    const name = payment.receivedByName || "Admin";
-    const role = payment.receivedByRole === "RECOVERY_OFFICER"
-      ? "Recovery Officer"
-      : "Admin";
-    const key = `${role}:${name}`;
-    const group = groups.get(key) ?? {
+  for (const p of payments) {
+    const { key, name, role } = keyOf(p);
+    const g = groups.get(key) ?? {
       name,
       role,
       received: 0,
       customers: new Set(),
       count: 0,
     };
-    group.received += Number(payment.amountReceived) || 0;
-    group.count += 1;
-    if (payment.customer?._id) group.customers.add(String(payment.customer._id));
-    groups.set(key, group);
+    g.received += Number(p.amountReceived) || 0;
+    g.count += 1;
+    if (p.customer?._id) g.customers.add(String(p.customer._id));
+    groups.set(key, g);
   }
-  return [...groups.values()].sort((left, right) => right.received - left.received);
+  return [...groups.values()].sort((a, b) => b.received - a.received);
 }
-
-function groupByArea(payments) {
-  const groups = new Map();
-  for (const payment of payments) {
-    const name = payment.customer?.sublocality?.sublocalityName || "Unassigned";
-    const group = groups.get(name) ?? {
-      name,
-      received: 0,
-      customers: new Set(),
-      count: 0,
-    };
-    group.received += Number(payment.amountReceived) || 0;
-    group.count += 1;
-    if (payment.customer?._id) group.customers.add(String(payment.customer._id));
-    groups.set(name, group);
-  }
-  return [...groups.values()].sort((left, right) => right.received - left.received);
-}
-
+const groupByOperator = (ps) =>
+  groupBy(ps, (p) => {
+    const name = p.receivedByName || "Admin";
+    const role =
+      p.receivedByRole === "RECOVERY_OFFICER" ? "Recovery Officer" : "Admin";
+    return { key: `${role}:${name}`, name, role };
+  });
+const groupByArea = (ps) =>
+  groupBy(ps, (p) => {
+    const name = p.customer?.sublocality?.sublocalityName || "Unassigned";
+    return { key: name, name };
+  });
 export default function Home() {
   const [date, setDate] = useState(localDateValue);
   const [month, setMonth] = useState(localMonthValue);
   const [activeTab, setActiveTab] = useState("today");
+  const [searchQuery, setSearchQuery] = useState("");
   const dashboardQuery = useQuery({
     queryKey: ["dashboard", date, month],
     queryFn: () => loadDashboard(date, month),
   });
   const data = dashboardQuery.data;
-  const todayRows = groupByBill(data?.dayPayments ?? []);
-  const operatorRows = groupByOperator(data?.dayPayments ?? []);
-  const areaRows = groupByArea(data?.dayPayments ?? []);
+  const q = searchQuery.trim().toLowerCase();
+  const todayRows = useMemo(() => {
+    const rows = groupByBill(data?.dayPayments ?? []);
+    if (!q) return rows;
+    return rows.filter(
+      (r) =>
+        r.customer.name?.toLowerCase().includes(q) ||
+        r.customer.internetId?.toLowerCase().includes(q) ||
+        String(r.customer.userNumber ?? "").includes(q) ||
+        r.customer.cell1?.includes(q),
+    );
+  }, [data?.dayPayments, q]);
+  const operatorRows = useMemo(
+    () =>
+      groupByOperator(data?.dayPayments ?? []).filter(
+        (r) => !q || r.name.toLowerCase().includes(q),
+      ),
+    [data?.dayPayments, q],
+  );
+  const areaRows = useMemo(
+    () =>
+      groupByArea(data?.dayPayments ?? []).filter(
+        (r) => !q || r.name.toLowerCase().includes(q),
+      ),
+    [data?.dayPayments, q],
+  );
   const receivedToday = (data?.dayPayments ?? []).reduce(
-    (total, payment) => total + (Number(payment.amountReceived) || 0),
+    (t, p) => t + (Number(p.amountReceived) || 0),
     0,
   );
+  const receiptsToday = data?.dayPayments.length ?? 0;
   const dateLabel = date
     ? new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
         weekday: "long",
         day: "numeric",
         month: "long",
-        year: "numeric",
       })
     : "";
   const monthLabel = formatMonth(month);
   const paidPercentage =
-    data?.bills.currentMonthBilled > 0
+    data && data.bills.currentMonthBilled > 0
       ? Math.min(
           100,
           Math.round(
@@ -185,534 +215,675 @@ export default function Home() {
           ),
         )
       : 0;
-
+  const activeShare = data
+    ? Math.round((data.customers.active / data.customers.total) * 100)
+    : 0;
   function shiftDate(amount) {
     const next = new Date(`${date}T00:00:00`);
     next.setDate(next.getDate() + amount);
     setDate(localDateValue(next));
   }
-
   const overviewCards = data
     ? [
         {
-          title: "Total",
-          value: data.customers.total,
-          detail: "All registered users",
-          tone: "blue",
-          mark: "U",
+          title: "Total Users",
+          value: data.customers.total.toLocaleString(),
+          detail: "All registered accounts",
+          tone: "info",
+          icon: Users,
         },
         {
           title: "Active",
-          value: data.customers.active,
-          detail: "Active connections",
-          tone: "green",
-          mark: "✓",
+          value: data.customers.active.toLocaleString(),
+          detail: `${activeShare}% of all users online`,
+          tone: "success",
+          icon: UserCheck,
+          percentage: activeShare,
         },
         {
-          title: "Not Active",
-          value: data.customers.inactive + data.customers.disconnected,
+          title: "Inactive / Off",
+          value: (
+            data.customers.inactive + data.customers.disconnected
+          ).toLocaleString(),
           detail: `${data.customers.inactive} inactive · ${data.customers.disconnected} disconnected`,
-          tone: "red",
-          mark: "!",
+          tone: "danger",
+          icon: UserX,
         },
         {
-          title: "Receivables",
+          title: "Month Receivables",
           value: currency.format(data.bills.currentMonthOutstanding),
-          detail: `This month total · ${monthLabel}`,
-          tone: "amber",
-          mark: "₨",
+          detail: `Unpaid for ${monthLabel}`,
+          tone: "warning",
+          icon: Clock,
         },
         {
-          title: "Balance",
+          title: "Opening Balance",
           value: currency.format(data.openingBalance),
-          detail: "Transaction opening balances",
+          detail: "Ledger starting balance",
           tone: "violet",
-          mark: "↗",
+          icon: Landmark,
         },
       ]
     : [];
-
   const billingCards = data
     ? [
         {
-          title: "Received",
+          title: "Billed Applied",
           value: currency.format(data.bills.currentMonthApplied),
-          detail: `${currency.format(data.bills.currentMonthBilled)} billed this month`,
-          tone: "green",
-          mark: "✓",
+          detail: `of ${currency.format(data.bills.currentMonthBilled)} billed`,
+          tone: "success",
+          icon: Receipt,
           percentage: paidPercentage,
         },
         {
-          title: "Total Balance",
+          title: "Total Outstanding",
           value: currency.format(data.bills.totalOutstanding),
-          detail: "Outstanding across all bills",
-          tone: "red",
-          mark: "−",
+          detail: "All-time unpaid balance",
+          tone: "danger",
+          icon: CircleDollarSign,
         },
         {
-          title: "Received This Month",
+          title: "Cash Collected",
           value: currency.format(data.receivedThisMonth),
           detail: `Actual receipts in ${monthLabel}`,
-          tone: "blue",
-          mark: "₨",
+          tone: "info",
+          icon: Banknote,
         },
         {
           title: "Bad Debts",
           value: currency.format(data.bills.badDebts),
-          detail: "Last month’s unpaid bills",
-          tone: "amber",
-          mark: "!",
+          detail: "Prior month overdue",
+          tone: "warning",
+          icon: ShieldAlert,
         },
         {
-          title: "Advance",
+          title: "Customer Advance",
           value: currency.format(data.customers.advance),
-          detail: "Customer credit available",
+          detail: "Available credit pool",
           tone: "violet",
-          mark: "+",
+          icon: Wallet,
         },
       ]
     : [];
-
+  const isLive = ["today", "operator", "area"].includes(activeTab);
   return (
     <SidebarProvider activePath={getNavigationPath("dashboard")}>
-      <div className="grid gap-5">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-sky-700">
-              MaxPay workspace
-            </p>
-            <h1 className="m-0 text-[28px] font-bold tracking-tight text-slate-900">
-              Dashboard
-            </h1>
-            <p className="mb-0 mt-1.5 text-sm text-slate-500">
-              Billing overview and collection activity.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <QuickLink href="/users" label="Customer Profiles" />
-            <QuickLink href="/bills-creator" label="Create Bills" primary />
-            <QuickLink href="/users-collections" label="Receive Payment" />
-          </div>
-        </header>
+      <div className="min-h-screen">
+        <div className="mx-auto max-w-[1440px] space-y-8  ">
+          {/* Header */}
+          <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="relative flex size-2">
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-600 opacity-60" />
+                  <span className="relative inline-flex size-2 rounded-full bg-emerald-600" />
+                </span>
+                <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+                  MaxPay Operations
+                </span>
+              </div>
+              <h1 className="mt-1.5 text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
+                Dashboard
+              </h1>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 shadow-xs">
+                <CalendarDays className="size-4 text-slate-500" />
+                <span className="sr-only">Dashboard month</span>
+                <input
+                  aria-label="Dashboard month"
+                  type="month"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  className="bg-transparent text-sm font-semibold text-slate-900 outline-hidden"
+                />
+              </label>
+              <QuickLink href="/users" icon={<Users className="size-4" />}>
+                Customers
+              </QuickLink>
+              <QuickLink
+                href="/users-collections"
+                icon={<HandCoins className="size-4" />}
+              >
+                Receive Payment
+              </QuickLink>
+              <QuickLink
+                href="/bills-creator"
+                icon={<Plus className="size-4" />}
+                primary
+              >
+                Create Bills
+              </QuickLink>
+            </div>
+          </header>
 
-        {dashboardQuery.error && (
-          <p
-            className="m-0 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-            role="alert"
-          >
-            {dashboardQuery.error.message}
-          </p>
-        )}
+          {dashboardQuery.error && (
+            <div
+              role="alert"
+              className="flex items-center justify-between rounded-xl border border-slate-200 border-rose-600/30 bg-rose-50 px-4 py-3 text-sm text-rose-600"
+            >
+              <span>{dashboardQuery.error.message}</span>
+              <button
+                type="button"
+                onClick={() => dashboardQuery.refetch()}
+                className="font-semibold underline"
+              >
+                Retry
+              </button>
+            </div>
+          )}
 
-        <DashboardSection
-          description="Registered users and their current billing position."
-          month={month}
-          onMonthChange={setMonth}
-          title="Users Overview"
-        >
-          <MetricGrid
+          {/* Hero: today + month progress */}
+          <section className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+            <div className="relative overflow-hidden rounded-3xl bg-[radial-gradient(120%_140%_at_0%_0%,#1e3a8a_0%,#0f172a_55%,#0b1120_100%)] p-6 text-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] sm:p-8">
+              <div className="pointer-events-none absolute -right-16 -top-16 size-64 rounded-full bg-sky-600/30 blur-3xl" />
+              <div className="relative flex h-full flex-col justify-between gap-8">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm font-medium text-white/70">
+                    Collected · {dateLabel}
+                  </p>
+                  <DateControl
+                    date={date}
+                    onChange={setDate}
+                    onShift={shiftDate}
+                  />
+                </div>
+                <div>
+                  {dashboardQuery.isLoading ? (
+                    <div className="h-12 w-64 animate-pulse rounded-lg bg-white/10" />
+                  ) : (
+                    <p className="text-4xl font-extrabold tracking-tight tabular-nums sm:text-5xl">
+                      {currency.format(receivedToday)}
+                    </p>
+                  )}
+                  <div className="mt-4 flex flex-wrap gap-2 text-xs font-medium">
+                    <Pill>{receiptsToday} receipts</Pill>
+                    <Pill>{operatorRows.length} operators</Pill>
+                    <Pill>{areaRows.length} areas</Pill>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-3xl border border-slate-200 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] sm:p-8">
+              <div>
+                <p className="text-sm font-medium text-slate-500">
+                  {monthLabel} recovery
+                </p>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-4xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+                    {paidPercentage}%
+                  </span>
+                  <span className="text-sm text-slate-500">
+                    of bills covered
+                  </span>
+                </div>
+              </div>
+              <div className="mt-6 space-y-3">
+                <div
+                  role="meter"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={paidPercentage}
+                  aria-label={`${paidPercentage}% of this month’s bills received or covered by credit`}
+                  className="h-3 w-full overflow-hidden rounded-full bg-slate-100"
+                >
+                  <div
+                    className="h-full rounded-full bg-linear-to-r from-sky-600 to-emerald-600 transition-all duration-500"
+                    style={{ width: `${paidPercentage}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-xs text-slate-500">
+                  <span>
+                    Received{" "}
+                    <strong className="font-semibold text-slate-900 tabular-nums">
+                      {data
+                        ? currency.format(data.bills.currentMonthApplied)
+                        : "—"}
+                    </strong>
+                  </span>
+                  <span>
+                    Billed{" "}
+                    <strong className="font-semibold text-slate-900 tabular-nums">
+                      {data
+                        ? currency.format(data.bills.currentMonthBilled)
+                        : "—"}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <MetricSection
+            title="Subscribers & ledger"
             cards={overviewCards}
             isLoading={dashboardQuery.isLoading}
           />
-        </DashboardSection>
-
-        <DashboardSection
-          description="Payment totals and outstanding balances."
-          monthLabel={monthLabel}
-          title="For the Month"
-        >
-          <MetricGrid
+          <MetricSection
+            title={`Billing performance · ${monthLabel}`}
             cards={billingCards}
             isLoading={dashboardQuery.isLoading}
           />
-        </DashboardSection>
 
-        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-200 bg-slate-50/70 px-4 pt-3">
-            <div
-              aria-label="Collection report tabs"
-              className="flex min-w-max gap-1 overflow-x-auto"
-              role="tablist"
-            >
-              {tabs.map((tab) => (
-                <button
-                  aria-selected={activeTab === tab.id}
-                  className={`min-h-10 rounded-t-lg px-3 text-xs font-semibold transition ${
-                    activeTab === tab.id
-                      ? "border-b-2 border-sky-600 bg-sky-600 text-white shadow-sm"
-                      : "text-slate-600 hover:bg-white hover:text-slate-900"
-                  }`}
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  role="tab"
-                  type="button"
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid gap-4 p-4 md:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="m-0 text-base font-semibold text-slate-900">
-                  {tabs.find((tab) => tab.id === activeTab)?.label}
-                </h2>
-                <p className="mb-0 mt-1 text-xs text-slate-500">
-                  View recorded payments by date, operator, or area.
-                </p>
+          {/* Reports */}
+          <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)]">
+            <div className="border-b px-4 pt-4 sm:px-6">
+              <div
+                role="tablist"
+                aria-label="Collection report tabs"
+                className="flex gap-1 overflow-x-auto pb-3"
+              >
+                {tabs.map((tab) => {
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setActiveTab(tab.id);
+                        setSearchQuery("");
+                      }}
+                      className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold transition-colors ${
+                        active
+                          ? "bg-slate-900 text-white shadow-sm"
+                          : tab.live
+                            ? "text-slate-900/70 hover:bg-slate-100 hover:text-slate-900"
+                            : "text-slate-500/70 hover:bg-slate-100"
+                      }`}
+                    >
+                      {tab.label}
+                      {!tab.live && (
+                        <span
+                          className={`rounded-full px-1.5 py-px text-[10px] font-semibold ${active ? "bg-white/15" : "bg-slate-100"}`}
+                        >
+                          Soon
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-              <DateControl date={date} onChange={setDate} onShift={shiftDate} />
             </div>
 
-            {activeTab === "today" && (
-              <TodayTable
-                dateLabel={dateLabel}
-                rows={todayRows}
-                total={receivedToday}
-              />
-            )}
-            {activeTab === "operator" && (
-              <OperatorTable rows={operatorRows} total={receivedToday} />
-            )}
-            {activeTab === "area" && (
-              <AreaTable rows={areaRows} total={receivedToday} />
-            )}
-            {!["today", "operator", "area"].includes(activeTab) && (
-              <div className="grid min-h-40 place-items-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-4 text-center">
-                <div>
-                  <p className="m-0 text-sm font-semibold text-slate-800">
-                    {tabs.find((tab) => tab.id === activeTab)?.label}
+            <div className="space-y-4 p-4 sm:p-6">
+              {isLive && (
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                  <p className="text-sm text-slate-500">
+                    Showing{" "}
+                    <strong className="font-semibold text-slate-900">
+                      {dateLabel}
+                    </strong>{" "}
+                    ·{" "}
+                    <span className="font-semibold text-emerald-600 tabular-nums">
+                      {currency.format(receivedToday)}
+                    </span>{" "}
+                    collected
                   </p>
-                  <p className="mb-0 mt-2 max-w-md text-sm leading-relaxed text-slate-500">
-                    This report is not available yet. Today’s, operator, and
-                    area-wise collection reports are live.
+                  <div className="relative w-full sm:w-72">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        activeTab === "today"
+                          ? "Search name, ID or phone…"
+                          : "Filter…"
+                      }
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-500 focus:border-sky-600 focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-sky-600/15"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={() => setSearchQuery("")}
+                        className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === "today" && <TodayTable rows={todayRows} />}
+              {activeTab === "operator" && (
+                <GroupTable
+                  rows={operatorRows}
+                  total={receivedToday}
+                  kind="operator"
+                />
+              )}
+              {activeTab === "area" && (
+                <GroupTable rows={areaRows} total={receivedToday} kind="area" />
+              )}
+
+              {!isLive && (
+                <div className="flex min-h-64 flex-col items-center justify-center rounded-2xl border border-slate-200 border-dashed bg-slate-100/40 px-4 text-center">
+                  <div className="grid size-12 place-items-center rounded-2xl bg-white shadow-xs">
+                    <Clock className="size-5 text-slate-500" />
+                  </div>
+                  <p className="mt-4 text-base font-bold text-slate-900">
+                    {tabs.find((t) => t.id === activeTab)?.label} report
+                  </p>
+                  <p className="mt-1 max-w-sm text-sm leading-relaxed text-slate-500">
+                    This module is being built. Today’s, Operator and Area
+                    reports are live and up to date.
                   </p>
                 </div>
-              </div>
-            )}
-          </div>
-        </section>
+              )}
+            </div>
+          </section>
+        </div>
       </div>
     </SidebarProvider>
   );
 }
-
-function QuickLink({ href, label, primary = false }) {
+function Pill({ children }) {
+  return (
+    <span className="rounded-full bg-white/10 px-2.5 py-1 ring-1 ring-white/15 ring-inset">
+      {children}
+    </span>
+  );
+}
+function QuickLink({ href, icon, children, primary = false }) {
   return (
     <Link
-      className={`inline-flex min-h-9 items-center rounded-lg border px-3.5 text-xs font-semibold no-underline transition ${
-        primary
-          ? "border-sky-600 bg-sky-600 text-white hover:bg-sky-700"
-          : "border-slate-200 bg-white text-slate-700 hover:border-sky-200 hover:bg-sky-50 hover:text-sky-700"
-      }`}
       href={href}
+      className={`inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-semibold transition-all ${
+        primary
+          ? "bg-sky-600 text-white shadow-sm hover:-translate-y-px hover:shadow-md hover:shadow-sky-600/30"
+          : "border border-slate-200 bg-white text-slate-900 shadow-xs hover:bg-slate-100"
+      }`}
     >
-      {label}
+      {icon}
+      {children}
     </Link>
   );
 }
-
-function DashboardSection({
-  title,
-  description,
-  month,
-  monthLabel,
-  onMonthChange,
-  children,
-}) {
+function MetricSection({ title, cards, isLoading }) {
   return (
-    <section className="grid gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="m-0 text-sm font-bold text-slate-800">{title}</h2>
-          <p className="mb-0 mt-1 text-xs text-slate-500">
-            {description}
-            {monthLabel ? ` · ${monthLabel}` : ""}
-          </p>
-        </div>
-        {month && onMonthChange && (
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-            Month
-            <input
-              aria-label="Dashboard month"
-              className="min-h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-sky-400 focus:ring-4 focus:ring-sky-100"
-              onChange={(event) => onMonthChange(event.target.value)}
-              type="month"
-              value={month}
-            />
-          </label>
-        )}
+    <section className="space-y-3">
+      <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">
+        {title}
+      </h2>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {isLoading
+          ? Array.from({ length: 5 }, (_, i) => (
+              <div
+                key={i}
+                className="h-36 animate-pulse rounded-2xl border border-slate-200 bg-white p-5"
+              >
+                <div className="size-9 rounded-xl bg-slate-100" />
+                <div className="mt-4 h-6 w-28 rounded bg-slate-100" />
+                <div className="mt-3 h-3 w-32 rounded bg-slate-100" />
+              </div>
+            ))
+          : cards.map((c) => <MetricCard key={c.title} card={c} />)}
       </div>
-      {children}
     </section>
   );
 }
-
-function MetricGrid({ cards, isLoading }) {
-  if (isLoading) {
-    return (
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        {Array.from({ length: 5 }, (_, index) => (
-          <div
-            className="h-28 animate-pulse rounded-lg border border-slate-100 bg-slate-50"
-            key={index}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-      {cards.map((card) => (
-        <MetricCard card={card} key={card.title} />
-      ))}
-    </div>
-  );
-}
-
 function MetricCard({ card }) {
-  const tone = cardTones[card.tone] ?? cardTones.blue;
-  const percentage = Math.max(0, Math.min(100, card.percentage ?? 0));
-
+  const tone = toneStyles[card.tone];
+  const Icon = card.icon;
+  const pct =
+    card.percentage != null
+      ? Math.max(0, Math.min(100, card.percentage))
+      : null;
   return (
-    <article
-      className={`min-h-[112px] rounded-lg border p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.05)] ${tone}`}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <p className="m-0 text-xs font-semibold">{card.title}</p>
-        <span className="grid size-7 place-items-center rounded-md bg-white/80 text-[11px] font-bold">
-          {card.mark}
+    <article className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] transition-all hover:-translate-y-0.5 hover:shadow-lg">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-sm font-medium text-slate-500">{card.title}</p>
+        <span
+          className={`grid size-9 shrink-0 place-items-center rounded-xl ${tone.icon}`}
+        >
+          <Icon className="size-[18px]" />
         </span>
       </div>
-      <p className="mb-0 mt-2 text-[21px] font-bold leading-none tracking-tight text-slate-900">
+      <p className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 tabular-nums">
         {card.value}
       </p>
-      <p className="mb-0 mt-1.5 line-clamp-1 text-[10px] leading-relaxed text-slate-500">
-        {card.detail}
-      </p>
-      {card.percentage != null && (
-        <div className="mt-2 flex items-center gap-2">
-          <div
-            aria-label={`${percentage}% of this month’s bills received or covered by credit`}
-            className="h-1.5 flex-1 overflow-hidden rounded-full bg-white"
-            role="meter"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percentage}
-          >
-            <div
-              className="h-full rounded-full bg-emerald-500 transition-[width]"
-              style={{ width: `${percentage}%` }}
-            />
+      <div className="mt-3">
+        {pct != null ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="truncate text-slate-500">{card.detail}</span>
+              <span className="font-bold text-slate-900 tabular-nums">
+                {pct}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+              <div
+                className={`h-full rounded-full ${tone.bar} transition-all duration-500`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
           </div>
-          <span className="text-[10px] font-bold">{percentage}%</span>
-        </div>
-      )}
+        ) : (
+          <p className="truncate text-xs text-slate-500">{card.detail}</p>
+        )}
+      </div>
     </article>
   );
 }
-
 function DateControl({ date, onChange, onShift }) {
+  const isToday = date === localDateValue();
+  const btn =
+    "grid size-8 place-items-center rounded-lg text-white/80 transition hover:bg-white/15 hover:text-white";
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="inline-flex items-center gap-0.5 rounded-xl bg-white/10 p-1 ring-1 ring-white/15 ring-inset backdrop-blur">
       <button
-        aria-label="Previous collection date"
-        className="grid size-8 place-items-center rounded-full bg-sky-600 text-base font-semibold text-white transition hover:bg-sky-700"
-        onClick={() => onShift(-1)}
         type="button"
+        aria-label="Previous collection date"
+        onClick={() => onShift(-1)}
+        className={btn}
       >
-        ‹
+        <ChevronLeft className="size-4" />
       </button>
       <input
-        aria-label="Collection report date"
-        className="min-h-8 rounded-md border border-slate-200 px-2 text-xs text-slate-700 outline-none focus:border-sky-400"
-        onChange={(event) => onChange(event.target.value)}
         type="date"
+        aria-label="Collection report date"
         value={date}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 bg-transparent px-1.5 text-sm font-semibold text-white outline-hidden [color-scheme:dark]"
       />
       <button
-        aria-label="Next collection date"
-        className="grid size-8 place-items-center rounded-full bg-sky-600 text-base font-semibold text-white transition hover:bg-sky-700"
-        onClick={() => onShift(1)}
         type="button"
+        aria-label="Next collection date"
+        onClick={() => onShift(1)}
+        className={btn}
       >
-        ›
+        <ChevronRight className="size-4" />
       </button>
+      {!isToday && (
+        <button
+          type="button"
+          onClick={() => onChange(localDateValue())}
+          className="ml-1 rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-slate-900 hover:bg-white/90"
+        >
+          Today
+        </button>
+      )}
     </div>
   );
 }
-
-function ReportTable({ headers, children, total, summary }) {
+function ReportTable({ headers, children, empty }) {
   return (
-    <div className="grid gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="m-0 text-xs text-slate-500">{summary}</p>
-        <p className="m-0 text-xs text-slate-500">
-          Total collected:{" "}
-          <span className="font-bold text-slate-800">
-            {currency.format(total)}
-          </span>
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="w-full min-w-[1000px] text-left">
-          <thead className="bg-slate-50">
+    <div className="overflow-x-auto rounded-2xl border border-slate-200">
+      <table className="w-full min-w-[920px] border-collapse text-left">
+        <thead>
+          <tr className="border-b bg-slate-100/60">
+            {headers.map((h) => (
+              <th
+                key={h.label}
+                className={`whitespace-nowrap px-4 py-3 text-[11px] font-bold uppercase tracking-wider text-slate-500 ${h.align === "right" ? "text-right" : ""}`}
+              >
+                {h.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 text-sm text-slate-900/80">
+          {empty ? (
             <tr>
-              {headers.map((header) => (
-                <th
-                  className="whitespace-nowrap px-3 py-2.5 text-[10px] font-bold uppercase tracking-wide text-slate-500"
-                  key={header}
-                >
-                  {header}
-                </th>
-              ))}
+              <td colSpan={headers.length} className="px-4 py-16 text-center">
+                <Inbox className="mx-auto size-8 text-slate-500/60" />
+                <p className="mt-2 text-sm font-medium text-slate-500">
+                  Nothing recorded for this date.
+                </p>
+              </td>
             </tr>
-          </thead>
-          <tbody>{children}</tbody>
-        </table>
-      </div>
+          ) : (
+            children
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }
-
-function TodayTable({ dateLabel, rows, total }) {
+const td = "whitespace-nowrap px-4 py-3.5";
+function TodayTable({ rows }) {
   const headers = [
-    "Customer ID",
-    "Internet ID",
-    "Name",
-    "Contact No",
-    "Month/Year",
-    "Previous",
-    "Current",
-    "Total",
-    "Comments",
-    "Add By",
-    "Action",
+    { label: "Customer" },
+    { label: "Phone" },
+    { label: "Bill period" },
+    { label: "Prev. due", align: "right" },
+    { label: "Collected", align: "right" },
+    { label: "Bill total", align: "right" },
+    { label: "Remarks" },
+    { label: "Received by" },
+    { label: "Receipt", align: "right" },
   ];
-
   return (
-    <ReportTable
-      headers={headers}
-      summary={`Collection details for ${dateLabel}`}
-      total={total}
-    >
-      {rows.length === 0 ? (
-        <tr>
+    <ReportTable headers={headers} empty={rows.length === 0}>
+      {rows.map((r) => (
+        <tr
+          key={String(r.bill._id)}
+          className="transition-colors hover:bg-slate-100/50"
+        >
+          <td className={td}>
+            <div className="flex items-center gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-sky-50 text-xs font-bold text-sky-600">
+                {initials(r.customer.name)}
+              </span>
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900">
+                  {r.customer.name}
+                </p>
+                <p className="font-mono text-[11px] text-slate-500">
+                  #{r.customer.userNumber ?? "—"} · {r.customer.internetId}
+                </p>
+              </div>
+            </div>
+          </td>
+          <td className={`${td} text-slate-500 tabular-nums`}>
+            {r.customer.cell1 || "—"}
+          </td>
+          <td className={td}>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium">
+              {formatBillMonth(r.bill.month, r.bill.year)}
+            </span>
+          </td>
+          <td className={`${td} text-right text-slate-500 tabular-nums`}>
+            {currency.format(r.previousDue)}
+          </td>
+          <td className={`${td} text-right`}>
+            <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-bold text-emerald-600 tabular-nums">
+              {currency.format(r.amountReceived)}
+            </span>
+          </td>
           <td
-            className="px-3 py-10 text-center text-sm text-slate-500"
-            colSpan={headers.length}
+            className={`${td} text-right font-medium text-slate-900 tabular-nums`}
           >
-            No payments were received on this date.
+            {currency.format(r.bill.netAmount)}
+          </td>
+          <td className="max-w-44 truncate px-4 py-3.5 text-slate-500">
+            {r.remarks || "—"}
+          </td>
+          <td className={td}>{r.receivedBy || "—"}</td>
+          <td className={`${td} text-right`}>
+            {r.receiptId ? (
+              <a
+                href={`/receipt/${encodeURIComponent(r.receiptId)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-sky-600 transition hover:border-sky-600/40 hover:bg-sky-50"
+              >
+                View <ArrowUpRight className="size-3.5" />
+              </a>
+            ) : (
+              <span className="text-slate-500/50">—</span>
+            )}
           </td>
         </tr>
-      ) : (
-        rows.map((row) => (
-          <tr className="border-t border-slate-100" key={String(row.bill._id)}>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {row.customer.userNumber ?? "—"}
+      ))}
+    </ReportTable>
+  );
+}
+function GroupTable({ rows, total, kind }) {
+  const headers = [
+    { label: kind === "operator" ? "Operator" : "Area" },
+    ...(kind === "operator" ? [{ label: "Role" }] : []),
+    { label: "Users", align: "right" },
+    { label: "Receipts", align: "right" },
+    { label: "Share" },
+    { label: "Total collected", align: "right" },
+  ];
+  return (
+    <ReportTable headers={headers} empty={rows.length === 0}>
+      {rows.map((r) => {
+        const share = total > 0 ? Math.round((r.received / total) * 100) : 0;
+        return (
+          <tr
+            key={`${r.role ?? ""}-${r.name}`}
+            className="transition-colors hover:bg-slate-100/50"
+          >
+            <td className={td}>
+              <div className="flex items-center gap-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-violet-50 text-xs font-bold text-violet-600">
+                  {initials(r.name)}
+                </span>
+                <span className="font-semibold text-slate-900">{r.name}</span>
+              </div>
             </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {row.customer.internetId}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs font-medium text-slate-800">
-              {row.customer.name}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {row.customer.cell1 || "—"}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {formatBillMonth(row.bill.month, row.bill.year)}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {currency.format(row.previousDue)}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs font-semibold text-emerald-700">
-              {currency.format(row.amountReceived)}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs font-medium">
-              {currency.format(row.bill.netAmount)}
-            </td>
-            <td className="max-w-40 px-3 py-2.5 text-xs text-slate-600">
-              {row.remarks || "—"}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {row.receivedBy || "—"}
-            </td>
-            <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-              {row.receiptId ? (
-                <Link
-                  className="font-semibold text-sky-700 underline-offset-2 hover:underline"
-                  href={`/receipt/${encodeURIComponent(row.receiptId)}`}
-                  rel="noreferrer"
-                  target="_blank"
+            {kind === "operator" && (
+              <td className={td}>
+                <span
+                  className={`rounded-full px-2.5 py-1 text-xs font-semibold ${r.role === "Recovery Officer" ? "bg-amber-50 text-amber-600" : "bg-sky-50 text-sky-600"}`}
                 >
-                  Receipt
-                </Link>
-              ) : (
-                "—"
-              )}
+                  {r.role}
+                </span>
+              </td>
+            )}
+            <td className={`${td} text-right tabular-nums`}>
+              {r.customers.size}
+            </td>
+            <td className={`${td} text-right tabular-nums`}>{r.count}</td>
+            <td className={`${td} w-56`}>
+              <div className="flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-sky-600"
+                    style={{ width: `${share}%` }}
+                  />
+                </div>
+                <span className="w-9 text-right text-xs font-semibold tabular-nums">
+                  {share}%
+                </span>
+              </div>
+            </td>
+            <td
+              className={`${td} text-right font-bold text-emerald-600 tabular-nums`}
+            >
+              {currency.format(r.received)}
             </td>
           </tr>
-        ))
-      )}
-    </ReportTable>
-  );
-}
-
-function OperatorTable({ rows, total }) {
-  return (
-    <ReportTable
-      headers={["Name", "Role", "Amount", "Users", "Receipts"]}
-      summary="Amount received by each operator on the selected date"
-      total={total}
-    >
-      {rows.length === 0 ? (
-        <tr>
-          <td className="px-3 py-10 text-center text-sm text-slate-500" colSpan={5}>
-            No payments were received on this date.
-          </td>
-        </tr>
-      ) : (
-        rows.map((row) => (
-          <tr className="border-t border-slate-100" key={`${row.role}-${row.name}`}>
-            <td className="px-3 py-2.5 text-xs font-medium text-slate-800">{row.name}</td>
-            <td className="px-3 py-2.5 text-xs text-slate-600">{row.role}</td>
-            <td className="px-3 py-2.5 text-xs font-semibold">{currency.format(row.received)}</td>
-            <td className="px-3 py-2.5 text-xs">{row.customers.size}</td>
-            <td className="px-3 py-2.5 text-xs">{row.count}</td>
-          </tr>
-        ))
-      )}
-    </ReportTable>
-  );
-}
-
-function AreaTable({ rows, total }) {
-  return (
-    <ReportTable
-      headers={["Sub-locality", "Amount", "Users", "Receipts"]}
-      summary="Collections grouped by customer sub-locality"
-      total={total}
-    >
-      {rows.length === 0 ? (
-        <tr>
-          <td className="px-3 py-10 text-center text-sm text-slate-500" colSpan={4}>
-            No payments were received on this date.
-          </td>
-        </tr>
-      ) : (
-        rows.map((row) => (
-          <tr className="border-t border-slate-100" key={row.name}>
-            <td className="px-3 py-2.5 text-xs font-medium text-slate-800">{row.name}</td>
-            <td className="px-3 py-2.5 text-xs font-semibold">{currency.format(row.received)}</td>
-            <td className="px-3 py-2.5 text-xs">{row.customers.size}</td>
-            <td className="px-3 py-2.5 text-xs">{row.count}</td>
-          </tr>
-        ))
-      )}
+        );
+      })}
     </ReportTable>
   );
 }
