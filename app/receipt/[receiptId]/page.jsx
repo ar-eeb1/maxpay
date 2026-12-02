@@ -1,0 +1,204 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { useParams } from "next/navigation";
+import { useState } from "react";
+
+const currency = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "PKR",
+  maximumFractionDigits: 2,
+});
+
+async function loadReceipt(receiptId) {
+  const response = await fetch(`/api/receipts/${encodeURIComponent(receiptId)}`);
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(result.error || "Unable to load the receipt.");
+  }
+  return result.data;
+}
+
+function formatReceiptDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeZone: "UTC",
+      }).format(date);
+}
+
+export default function ReceiptPage() {
+  const { receiptId } = useParams();
+  const [recipient, setRecipient] = useState(null);
+  const receiptQuery = useQuery({
+    queryKey: ["receipt", receiptId],
+    queryFn: () => loadReceipt(receiptId),
+    enabled: typeof receiptId === "string",
+  });
+  const payment = receiptQuery.data;
+  const customer = payment?.customer;
+  const bill = payment?.bill;
+  const phone = recipient ?? customer?.cell1 ?? "";
+  const whatsappNumber = phone.replace(/\D/g, "");
+  const message = payment
+    ? [
+        "MaxPay payment receipt",
+        `Receipt: ${payment.receiptId}`,
+        `Customer: ${customer.name} (ID ${customer.userNumber ?? "—"})`,
+        `Service: ${bill.serviceType === "CABLE" ? "Cable" : "Internet"}`,
+        `Bill: ${new Date(Date.UTC(bill.year, bill.month - 1, 1)).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}`,
+        `Cash type: ${payment.transactionTypeTitle || payment.transactionTypeName}`,
+        `Amount received: ${currency.format(payment.amountReceived)}`,
+        `Received on: ${formatReceiptDate(payment.receivedAt)}`,
+      ].join("\n")
+    : "";
+  const whatsappUrl =
+    whatsappNumber && message
+      ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`
+      : "";
+
+  if (receiptQuery.isLoading) {
+    return <main className="p-6 text-sm text-slate-500">Loading receipt…</main>;
+  }
+  if (receiptQuery.error) {
+    return (
+      <main className="mx-auto mt-10 max-w-xl rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-800">
+        {receiptQuery.error.message}
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto grid max-w-3xl gap-5 p-4 py-8 sm:p-8">
+      <div className="flex flex-wrap justify-end gap-2 print:hidden">
+        <button
+          className="min-h-10 rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          onClick={() => window.print()}
+          type="button"
+        >
+          Print receipt
+        </button>
+      </div>
+
+      <article className="grid gap-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none sm:p-9">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-dashed border-slate-300 pb-5">
+          <div>
+            <p className="m-0 text-xs font-bold uppercase tracking-[0.16em] text-sky-700">
+              MaxPay
+            </p>
+            <h1 className="mb-0 mt-2 text-2xl font-bold text-slate-900">
+              Payment Receipt
+            </h1>
+          </div>
+          <div className="text-right">
+            <p className="m-0 text-xs text-slate-500">Receipt ID</p>
+            <p className="mb-0 mt-1 text-lg font-bold text-slate-900">
+              {payment.receiptId}
+            </p>
+          </div>
+        </header>
+
+        <section className="grid gap-3 text-sm sm:grid-cols-2">
+          <ReceiptField label="Customer" value={customer.name} />
+          <ReceiptField
+            label="Customer ID"
+            value={customer.userNumber ?? "—"}
+          />
+          <ReceiptField label="Internet ID" value={customer.internetId} />
+          <ReceiptField
+            label="Contact"
+            value={[customer.cell1, customer.cell2].filter(Boolean).join(" / ") || "—"}
+          />
+          <ReceiptField label="Address" value={customer.address || "—"} />
+          <ReceiptField label="Service" value={bill.serviceType === "CABLE" ? "Cable" : "Internet"} />
+          <ReceiptField
+            label="Bill period"
+            value={new Date(
+              Date.UTC(bill.year, bill.month - 1, 1),
+            ).toLocaleDateString(undefined, {
+              month: "long",
+              year: "numeric",
+              timeZone: "UTC",
+            })}
+          />
+          <ReceiptField label="Received date" value={formatReceiptDate(payment.receivedAt)} />
+          <ReceiptField label="Cash type" value={`${payment.transactionTypeTitle || payment.transactionTypeName} · ${payment.transactionChannel}`} />
+          <ReceiptField label="Received by" value={payment.receivedByName || "—"} />
+        </section>
+
+        <section className="grid gap-3 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-3">
+          <ReceiptField
+            label="Amount received"
+            value={currency.format(payment.amountReceived)}
+            strong
+          />
+          <ReceiptField
+            label="Applied to bill"
+            value={currency.format(payment.amountApplied)}
+          />
+          <ReceiptField
+            label="Added as credit"
+            value={currency.format(payment.creditAdded || 0)}
+          />
+        </section>
+
+        {payment.remarks && (
+          <ReceiptField label="Remarks" value={payment.remarks} />
+        )}
+        <footer className="border-t border-dashed border-slate-300 pt-4 text-center text-xs text-slate-500">
+          Thank you for your payment.
+        </footer>
+      </article>
+
+      <section className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 print:hidden sm:grid-cols-[1fr_auto] sm:items-end">
+        <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
+          WhatsApp recipient
+          <input
+            autoComplete="tel"
+            className="min-h-10 rounded-md border border-slate-200 px-3 text-sm font-normal outline-none focus:border-sky-400 focus:ring-4 focus:ring-sky-100"
+            onChange={(event) => setRecipient(event.target.value)}
+            placeholder="Enter phone number"
+            type="tel"
+            value={phone}
+          />
+        </label>
+        <a
+          aria-disabled={!whatsappUrl}
+          className={`inline-flex min-h-10 items-center justify-center rounded-lg px-4 text-sm font-semibold text-white ${
+            whatsappUrl
+              ? "bg-emerald-600 hover:bg-emerald-700"
+              : "pointer-events-none bg-slate-300"
+          }`}
+          href={whatsappUrl || undefined}
+          rel="noreferrer"
+          target="_blank"
+        >
+          Send via WhatsApp
+        </a>
+        <p className="m-0 text-xs leading-relaxed text-slate-500 sm:col-span-2">
+          WhatsApp opens with a prepared message. Review and send it yourself.
+        </p>
+      </section>
+    </main>
+  );
+}
+
+function ReceiptField({ label, value, strong = false }) {
+  return (
+    <div>
+      <p className="m-0 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+        {label}
+      </p>
+      <p
+        className={`mb-0 mt-1 break-words text-slate-900 ${
+          strong ? "text-base font-bold" : "text-sm font-medium"
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
