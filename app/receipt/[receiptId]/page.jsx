@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   createReceiptPng,
@@ -37,6 +37,7 @@ function formatReceiptDate(value) {
 
 export default function ReceiptPage() {
   const { receiptId } = useParams();
+  const router = useRouter();
   const [recipient, setRecipient] = useState(null);
   const [shareMessage, setShareMessage] = useState("");
   const [isSharing, setIsSharing] = useState(false);
@@ -70,8 +71,10 @@ export default function ReceiptPage() {
   async function downloadPng() {
     try {
       const image = await createReceiptPng(payment);
-      downloadReceiptPng(image, payment.receiptId);
-      setShareMessage("Receipt PNG downloaded.");
+      const location = await downloadReceiptPng(image, payment.receiptId);
+      setShareMessage(
+        location ? `Receipt PNG saved to ${location}.` : "Receipt PNG downloaded.",
+      );
     } catch (error) {
       setShareMessage(error.message || "Unable to generate the receipt PNG.");
     }
@@ -86,9 +89,11 @@ export default function ReceiptPage() {
       if (shared) {
         setShareMessage("Choose WhatsApp or another app in the share menu.");
       } else {
-        downloadReceiptPng(image, payment.receiptId);
+        const location = await downloadReceiptPng(image, payment.receiptId);
         setShareMessage(
-          "Receipt PNG downloaded. Attach it in WhatsApp to send the image.",
+          location
+            ? `Receipt PNG saved to ${location}.`
+            : "Receipt PNG downloaded. Attach it in WhatsApp to send the image.",
         );
       }
     } catch (error) {
@@ -111,7 +116,21 @@ export default function ReceiptPage() {
 
   return (
     <main className="mx-auto grid max-w-3xl gap-5 p-4 py-8 sm:p-8">
-      <div className="flex flex-wrap justify-end gap-2 print:hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+        <button
+          className="min-h-10 rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          onClick={() => {
+            if (window.history.length > 1) {
+              router.back();
+            } else {
+              router.replace("/users-collections");
+            }
+          }}
+          type="button"
+        >
+          Back
+        </button>
+        <div className="flex flex-wrap justify-end gap-2">
         <button
           className="min-h-10 rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           onClick={() => window.print()}
@@ -134,6 +153,7 @@ export default function ReceiptPage() {
         >
           {isSharing ? "Preparing PNG…" : "Share PNG"}
         </button>
+        </div>
       </div>
 
       <article className="grid gap-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none sm:p-9">
@@ -218,21 +238,28 @@ export default function ReceiptPage() {
             value={phone}
           />
         </label>
-        <a
-          aria-disabled={!whatsappUrl}
-          className={`inline-flex min-h-10 items-center justify-center rounded-lg px-4 text-sm font-semibold text-white ${
-            whatsappUrl
-              ? "bg-emerald-600 hover:bg-emerald-700"
-              : "pointer-events-none bg-slate-300"
-          }`}
-          href={whatsappUrl || undefined}
-          rel="noreferrer"
-          target="_blank"
+        <button
+          className="min-h-10 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          disabled={isSharing}
+          onClick={sharePng}
+          type="button"
         >
-          Send via WhatsApp
-        </a>
+          Share PNG
+        </button>
+        {whatsappUrl && (
+          <a
+            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-emerald-200 bg-white px-4 text-sm font-semibold text-emerald-700 hover:bg-emerald-50"
+            href={whatsappUrl}
+            rel="noreferrer"
+            target="_blank"
+          >
+            Open WhatsApp
+          </a>
+        )}
         <p className="m-0 text-xs leading-relaxed text-slate-500 sm:col-span-2">
-          WhatsApp opens with a prepared message. Review and send it yourself.
+          Share PNG opens the device share menu; choose WhatsApp and the
+          recipient to send the image. Open WhatsApp only prepares receipt
+          text; it does not attach the PNG.
         </p>
         {shareMessage && (
           <p

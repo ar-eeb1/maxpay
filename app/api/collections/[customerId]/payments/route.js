@@ -9,6 +9,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { getCollectionAccess } from "@/lib/collectionAccess";
 import { USER_ROLES } from "@/lib/userRoles";
+import { isValidReceiptId } from "@/lib/receiptId";
 import {
   BillingError,
   billingErrorResponse,
@@ -58,9 +59,12 @@ export async function POST(request, { params }) {
       { status: 400 },
     );
   }
-  if (!/^\d{1,32}$/.test(receiptId)) {
+  if (!isValidReceiptId(receiptId)) {
     return Response.json(
-      { error: "Receipt ID must contain only digits (up to 32 digits)." },
+      {
+        error:
+          "Receipt ID must be 10 letters/numbers or up to 32 numeric digits.",
+      },
       { status: 400 },
     );
   }

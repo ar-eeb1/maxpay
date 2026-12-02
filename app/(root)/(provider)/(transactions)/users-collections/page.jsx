@@ -4,13 +4,27 @@ import EntityPage from "@/components/EntityPage";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Capacitor } from "@capacitor/core";
 import { useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import Image from "next/image";
+import {
+  BadgeCheck,
+  CalendarDays,
+  CreditCard,
+  MapPin,
+  Phone,
+  UserRound,
+  Wallet,
+  Wifi,
+} from "lucide-react";
 import { USER_ROLES } from "@/lib/userRoles";
 import {
   createReceiptPng,
+  downloadReceiptPng,
   receiptDataUrlToBlob,
   shareReceiptPng,
 } from "@/lib/receiptImage";
+import { generateReceiptId } from "@/lib/receiptId";
 import {
   createOfflinePayment,
   getCachedCustomerData,
@@ -209,10 +223,14 @@ function getLocalDateValue(date = new Date()) {
   return `${year}-${month}-${day}`;
 }
 
-function generateReceiptId() {
-  return `${Date.now()}${String(
-    Math.floor(Math.random() * 10_000_000_000_000_000),
-  ).padStart(16, "0")}`;
+function readBlobAsDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () =>
+      reject(new Error("Unable to prepare the receipt PNG."));
+    reader.readAsDataURL(blob);
+  });
 }
 
 function escapeHtml(value) {
@@ -343,7 +361,28 @@ function StatusBadge({ status }) {
   );
 }
 
+function CustomerInfo({ icon: Icon, label, children, valueClassName = "" }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sky-50 text-sky-700">
+        <Icon aria-hidden="true" className="size-4" />
+      </span>
+      <div className="min-w-0">
+        <p className="m-0 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+          {label}
+        </p>
+        <div
+          className={`truncate text-[13px] font-semibold text-slate-800 ${valueClassName}`}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function UserCollectionsContent() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { data: session } = useSession();
   const isCustomer = session?.user?.role === USER_ROLES.CUSTOMER;
@@ -376,6 +415,9 @@ function UserCollectionsContent() {
   const [message, setMessage] = useState("");
   const [lastReceiptId, setLastReceiptId] = useState("");
   const [lastReceiptSynced, setLastReceiptSynced] = useState(false);
+  const [receiptPreview, setReceiptPreview] = useState(null);
+  const [receiptAction, setReceiptAction] = useState("");
+  const [receiptActionMessage, setReceiptActionMessage] = useState("");
 
   useEffect(() => {
     async function handleReceiptShare(event) {
@@ -402,6 +444,24 @@ function UserCollectionsContent() {
     window.addEventListener("message", handleReceiptShare);
     return () => window.removeEventListener("message", handleReceiptShare);
   }, []);
+
+  useEffect(() => {
+    function handleAppBack(event) {
+      if (receiptPreview) {
+        event.preventDefault();
+        setReceiptPreview(null);
+      } else if (dialog) {
+        event.preventDefault();
+        setDialog("");
+      } else if (showMore) {
+        event.preventDefault();
+        setShowMore(false);
+      }
+    }
+
+    window.addEventListener("maxpay:back", handleAppBack);
+    return () => window.removeEventListener("maxpay:back", handleAppBack);
+  }, [dialog, receiptPreview, showMore]);
 
   const searchQuery = useQuery({
     queryKey: ["collection-user-search", accountId, submittedSearch],
@@ -565,20 +625,28 @@ function UserCollectionsContent() {
         throw error;
       }
       let receiptImageError = false;
+      let receiptImageDataUrl = "";
       if (receiptWindow && !receiptWindow.closed) {
         try {
           const receiptImage = await createReceiptPng(queuedPayment);
-          const imageDataUrl = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(new Error("Unable to prepare the receipt PNG."));
-            reader.readAsDataURL(receiptImage);
-          });
-          writeOfflineReceipt(receiptWindow, queuedPayment, imageDataUrl);
+          receiptImageDataUrl = await readBlobAsDataUrl(receiptImage);
+          writeOfflineReceipt(
+            receiptWindow,
+            queuedPayment,
+            receiptImageDataUrl,
+          );
         } catch (error) {
           console.error("Unable to generate payment receipt PNG:", error);
           receiptImageError = true;
           writeOfflineReceipt(receiptWindow, queuedPayment, "");
+        }
+      } else if (isNativeApp) {
+        try {
+          const receiptImage = await createReceiptPng(queuedPayment);
+          receiptImageDataUrl = await readBlobAsDataUrl(receiptImage);
+        } catch (error) {
+          console.error("Unable to generate payment receipt PNG:", error);
+          receiptImageError = true;
         }
       }
 
@@ -589,7 +657,9 @@ function UserCollectionsContent() {
       const savedPayment = savedPayments.find(
         (payment) => payment.clientPaymentId === queuedPayment.clientPaymentId,
       );
-      return savedPayment ? { ...savedPayment, receiptImageError } : savedPayment;
+      return savedPayment
+        ? { ...savedPayment, receiptImageError, receiptImageDataUrl }
+        : savedPayment;
     },
     onSuccess: async (payment) => {
       await queryClient.invalidateQueries({
@@ -601,6 +671,13 @@ function UserCollectionsContent() {
       setDialog("");
       setLastReceiptId(payment.receiptId);
       setLastReceiptSynced(payment.status === "synced");
+      if (isNativeApp && payment.receiptImageDataUrl) {
+        setReceiptPreview({
+          payment,
+          imageDataUrl: payment.receiptImageDataUrl,
+        });
+        setReceiptActionMessage("");
+      }
       if (payment.status === "review") {
         setMessage(
           `Receipt ${payment.receiptId} is saved and waiting for Admin review after sync.`,
@@ -616,7 +693,9 @@ function UserCollectionsContent() {
         );
       }
       if (payment.receiptImageError) {
-        setMessage((current) => `${current} The PNG receipt could not be generated.`);
+        setMessage(
+          (current) => `${current} The PNG receipt could not be generated.`,
+        );
       }
     },
   });
@@ -776,6 +855,64 @@ function UserCollectionsContent() {
     paymentMutation.reset();
     setDialog("payment");
     setMessage("");
+  }
+
+  async function downloadReceiptPreview() {
+    if (!receiptPreview) return;
+    setReceiptAction("download");
+    setReceiptActionMessage("");
+    try {
+      const location = await downloadReceiptPng(
+        receiptDataUrlToBlob(receiptPreview.imageDataUrl),
+        receiptPreview.payment.receiptId,
+      );
+      setReceiptActionMessage(
+        location
+          ? `Receipt PNG saved to ${location}.`
+          : "Receipt PNG downloaded.",
+      );
+    } catch (error) {
+      console.error("Unable to save payment receipt PNG:", error);
+      setReceiptActionMessage(
+        error.message || "Unable to save the receipt PNG.",
+      );
+    } finally {
+      setReceiptAction("");
+    }
+  }
+
+  async function shareReceiptPreview() {
+    if (!receiptPreview) return;
+    setReceiptAction("share");
+    setReceiptActionMessage("");
+    try {
+      const image = receiptDataUrlToBlob(receiptPreview.imageDataUrl);
+      const shared = await shareReceiptPng(image, receiptPreview.payment);
+      if (shared) {
+        setReceiptActionMessage(
+          "Choose WhatsApp and the recipient in the Android share menu.",
+        );
+      } else {
+        const location = await downloadReceiptPng(
+          image,
+          receiptPreview.payment.receiptId,
+        );
+        setReceiptActionMessage(
+          location
+            ? `Sharing is unavailable. Receipt PNG saved to ${location}.`
+            : "Sharing is unavailable. Receipt PNG downloaded.",
+        );
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        console.error("Unable to share payment receipt PNG:", error);
+        setReceiptActionMessage(
+          error.message || "Unable to share the receipt PNG.",
+        );
+      }
+    } finally {
+      setReceiptAction("");
+    }
   }
 
   function openManualBill() {
@@ -1084,116 +1221,59 @@ function UserCollectionsContent() {
           )}
           {user && (
             <>
-              <div className="grid gap-x-6 gap-y-3 border-t border-slate-100 pt-4 text-[13px] sm:grid-cols-2 lg:grid-cols-3">
-                <p className="m-0">
-                  <span className="font-semibold">Customer ID:</span>{" "}
+              <div className="grid gap-4 rounded-xl bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                <CustomerInfo icon={CreditCard} label="Customer ID">
                   {user.userNumber ?? "—"}
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Internet ID:</span>{" "}
-                  {user.internetId}
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Address:</span>{" "}
-                  {user.address || "—"}
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Name:</span> {user.name}
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Contact:</span>{" "}
+                </CustomerInfo>
+                <CustomerInfo icon={UserRound} label="Name">
+                  {user.name}
+                </CustomerInfo>
+                <CustomerInfo icon={Wifi} label="Internet ID">
+                  {user.internetId || "—"}
+                </CustomerInfo>
+                <CustomerInfo icon={Phone} label="Contact">
                   {[user.cell1, user.cell2].filter(Boolean).join(", ") || "—"}
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Remaining Amount:</span>{" "}
-                  <span
-                    className={
-                      user.remainingAmount < 0
-                        ? "font-semibold text-emerald-700"
-                        : "font-semibold text-slate-800"
-                    }
-                  >
-                    {currency.format(user.remainingAmount)}
-                  </span>
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Internet Expiry:</span>{" "}
+                </CustomerInfo>
+                <CustomerInfo icon={MapPin} label="Address">
+                  {user.address || "—"}
+                </CustomerInfo>
+                <CustomerInfo
+                  icon={Wallet}
+                  label="Remaining Amount"
+                  valueClassName={
+                    user.remainingAmount < 0 ? "text-emerald-700" : ""
+                  }
+                >
+                  {currency.format(user.remainingAmount)}
+                </CustomerInfo>
+                <CustomerInfo icon={CalendarDays} label="Expiry Date">
                   {formatDate(user.rechargeDate)}
-                </p>
-                <p className="m-0">
-                  <span className="font-semibold">Connection:</span>{" "}
+                </CustomerInfo>
+                <CustomerInfo icon={Wifi} label="Connection">
                   {user.connectionType === "BOTH"
                     ? "Internet + Cable"
                     : getServiceLabel(user.connectionType)}
-                </p>
-                <p className="m-0">
-                  <span className="mr-2 font-semibold">Status:</span>
+                </CustomerInfo>
+                <CustomerInfo icon={BadgeCheck} label="Status">
                   <StatusBadge status={user.status} />
-                </p>
+                </CustomerInfo>
                 {creditBalance > 0 && (
                   <>
                     {user.internetCreditBalance > 0 && (
-                      <p className="m-0 text-emerald-700">
-                        <span className="font-semibold">Internet credit:</span>{" "}
+                      <CustomerInfo icon={Wallet} label="Internet credit">
                         {currency.format(user.internetCreditBalance)}
-                      </p>
+                      </CustomerInfo>
                     )}
                     {user.cableCreditBalance > 0 && (
-                      <p className="m-0 text-emerald-700">
-                        <span className="font-semibold">Cable credit:</span>{" "}
+                      <CustomerInfo icon={Wallet} label="Cable credit">
                         {currency.format(user.cableCreditBalance)}
-                      </p>
+                      </CustomerInfo>
                     )}
                   </>
                 )}
               </div>
-
-              {!isCustomer && <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
-                <button
-                  className="min-h-10 rounded-lg bg-emerald-600 px-4 text-[13px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                  disabled={
-                    unpaidBills.length === 0 || transactionTypes.length === 0
-                  }
-                  onClick={() => openPaymentDialog()}
-                  type="button"
-                >
-                  Receiving
-                </button>
-                <button
-                  className="min-h-10 rounded-lg bg-sky-600 px-4 text-[13px] font-semibold text-white hover:bg-sky-700"
-                  disabled={!isOnline}
-                  onClick={openManualBill}
-                  type="button"
-                >
-                  New Amount
-                </button>
-                <button
-                  className="min-h-10 rounded-lg bg-sky-600 px-4 text-[13px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
-                  disabled={
-                    !isOnline ||
-                    !["INTERNET", "BOTH"].includes(user.connectionType) ||
-                    rechargeMutation.isPending
-                  }
-                  onClick={openRecharge}
-                  type="button"
-                >
-                  {rechargeMutation.isPending ? "Recharging…" : "Recharge"}
-                </button>
-                <button
-                  className="min-h-10 rounded-lg bg-amber-500 px-4 text-[13px] font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
-                  disabled={
-                    !isOnline ||
-                    !user.rechargeDate || removeRechargeDateMutation.isPending
-                  }
-                  onClick={removeRechargeDate}
-                  type="button"
-                >
-                  Remove Recharge Date
-                </button>
-              </div>}
             </>
           )}
-        </section>
 
         {latestError && (
           <p
@@ -1220,38 +1300,50 @@ function UserCollectionsContent() {
           >
             {message}
             {lastReceiptId && lastReceiptSynced && isOnline && (
-              <a
-                className="font-semibold underline"
-                href={`/receipt/${encodeURIComponent(lastReceiptId)}`}
-                rel="noreferrer"
-                target="_blank"
-              >
-                Open receipt
-              </a>
+              isNativeApp ? (
+                <button
+                  className="font-semibold underline"
+                  onClick={() =>
+                    router.push(
+                      `/receipt/${encodeURIComponent(lastReceiptId)}`,
+                    )
+                  }
+                  type="button"
+                >
+                  Open receipt
+                </button>
+              ) : (
+                <a
+                  className="font-semibold underline"
+                  href={`/receipt/${encodeURIComponent(lastReceiptId)}`}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  Open receipt
+                </a>
+              )
             )}
           </p>
         )}
 
         {user && (
-          <>
             <section
               aria-label="Unpaid history"
-              className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
+              className="overflow-hidden border-t border-slate-200 pt-4"
             >
-              <div className="border-b border-slate-200 px-4 py-4">
-                <h2 className="m-0 text-base font-semibold text-slate-800">
+              <div className="border-b border-slate-200 px-1 pb-3">
+                <h2 className="m-0 text-sm font-bold text-slate-900">
                   Unpaid History
                 </h2>
               </div>
               <div className="overflow-x-auto">
-                <table className="min-w-[760px] divide-y divide-slate-200 text-left">
+                <table className="min-w-[650px] divide-y divide-slate-200 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
                         "Month/Year",
                         "Collection Type",
                         "Payment Type",
-                        "Net Amount",
                         "Balance",
                         "Status",
                         "Options",
@@ -1270,7 +1362,7 @@ function UserCollectionsContent() {
                       <tr>
                         <td
                           className="py-12 text-center text-sm text-slate-500"
-                          colSpan={7}
+                          colSpan={6}
                         >
                           Loading bills…
                         </td>
@@ -1279,14 +1371,17 @@ function UserCollectionsContent() {
                       <tr>
                         <td
                           className="py-12 text-center text-sm text-slate-500"
-                          colSpan={7}
+                          colSpan={6}
                         >
                           No unpaid bills.
                         </td>
                       </tr>
                     ) : (
                       unpaidBills.map((bill) => (
-                        <tr className="hover:bg-slate-50" key={bill._id}>
+                        <tr
+                          className="odd:bg-slate-50/70 hover:bg-sky-50/60"
+                          key={bill._id}
+                        >
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] font-semibold text-slate-800">
                             {months[bill.month - 1]?.slice(0, 3)} {bill.year}
                           </td>
@@ -1295,9 +1390,6 @@ function UserCollectionsContent() {
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
                             {getPaymentTypeLabel(bill.paymentType)}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
-                            {currency.format(bill.netAmount)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] font-semibold text-slate-800">
                             {currency.format(bill.balance)}
@@ -1321,8 +1413,56 @@ function UserCollectionsContent() {
                   </tbody>
                 </table>
               </div>
+              {!isCustomer && (
+                <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+                  <button
+                    className="min-h-10 rounded-lg bg-emerald-600 px-4 text-[13px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    disabled={
+                      unpaidBills.length === 0 || transactionTypes.length === 0
+                    }
+                    onClick={() => openPaymentDialog()}
+                    type="button"
+                  >
+                    Receiving
+                  </button>
+                  <button
+                    className="min-h-10 rounded-lg bg-sky-600 px-4 text-[13px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                    disabled={!isOnline}
+                    onClick={openManualBill}
+                    type="button"
+                  >
+                    New Amount
+                  </button>
+                  <button
+                    className="min-h-10 rounded-lg bg-sky-600 px-4 text-[13px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                    disabled={
+                      !isOnline ||
+                      !["INTERNET", "BOTH"].includes(user.connectionType) ||
+                      rechargeMutation.isPending
+                    }
+                    onClick={openRecharge}
+                    type="button"
+                  >
+                    {rechargeMutation.isPending ? "Recharging…" : "Recharge"}
+                  </button>
+                  <button
+                    className="min-h-10 rounded-lg bg-amber-500 px-4 text-[13px] font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
+                    disabled={
+                      !isOnline ||
+                      !user.rechargeDate ||
+                      removeRechargeDateMutation.isPending
+                    }
+                    onClick={removeRechargeDate}
+                    type="button"
+                  >
+                    Remove Recharge Date
+                  </button>
+                </div>
+              )}
             </section>
-
+          )}
+        </section>
+        {user && (
             <section
               aria-label="Paid history"
               className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
@@ -1453,7 +1593,6 @@ function UserCollectionsContent() {
                 </table>
               </div>
             </section>
-          </>
         )}
       </div>
 
@@ -1486,7 +1625,9 @@ function UserCollectionsContent() {
                 className="grid gap-4"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  paymentMutation.mutate(window.open("", "_blank"));
+                  paymentMutation.mutate(
+                    isNativeApp ? null : window.open("", "_blank"),
+                  );
                 }}
               >
                 <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -1541,10 +1682,12 @@ function UserCollectionsContent() {
                     Receipt ID <span className="text-red-600">*</span>
                     <input
                       className={fieldClasses}
-                      inputMode="numeric"
+                      inputMode="text"
                       maxLength={32}
-                      onChange={(event) => setReceiptId(event.target.value)}
-                      pattern="[0-9]{1,32}"
+                      onChange={(event) =>
+                        setReceiptId(event.target.value.toUpperCase())
+                      }
+                      pattern="([0-9]{1,32}|[0-9A-HJKMNP-TV-Z]{10})"
                       required
                       value={receiptId}
                     />
@@ -1795,6 +1938,79 @@ function UserCollectionsContent() {
                   </button>
                 </div>
               </form>
+            )}
+          </section>
+        </div>
+      )}
+      {receiptPreview && (
+        <div
+          className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto bg-slate-950/60 p-4"
+          onClick={() => setReceiptPreview(null)}
+        >
+          <section
+            aria-labelledby="receipt-preview-title"
+            aria-modal="true"
+            className="my-auto grid w-full max-w-xl gap-4 rounded-2xl bg-white p-5 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  className="m-0 text-lg font-bold text-slate-900"
+                  id="receipt-preview-title"
+                >
+                  Receipt PNG ready
+                </h2>
+                <p className="mb-0 mt-1 text-sm text-slate-500">
+                  Receipt {receiptPreview.payment.receiptId}
+                </p>
+              </div>
+              <button
+                aria-label="Close receipt preview"
+                className="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"
+                onClick={() => setReceiptPreview(null)}
+                type="button"
+              >
+                ×
+              </button>
+            </div>
+            <Image
+              alt={`Payment receipt ${receiptPreview.payment.receiptId}`}
+              className="max-h-[55vh] w-full rounded-lg border border-slate-200 object-contain"
+              height={1276}
+              unoptimized
+              src={receiptPreview.imageDataUrl}
+              width={1000}
+            />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <button
+                className="min-h-11 rounded-lg border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                disabled={Boolean(receiptAction)}
+                onClick={downloadReceiptPreview}
+                type="button"
+              >
+                {receiptAction === "download" ? "Saving PNG…" : "Download PNG"}
+              </button>
+              <button
+                className="min-h-11 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                disabled={Boolean(receiptAction)}
+                onClick={shareReceiptPreview}
+                type="button"
+              >
+                {receiptAction === "share" ? "Opening share menu…" : "Share PNG"}
+              </button>
+            </div>
+            <p className="m-0 text-xs leading-relaxed text-slate-500">
+              Choose WhatsApp in the share menu, then select the recipient.
+            </p>
+            {receiptActionMessage && (
+              <p
+                className="m-0 text-sm text-slate-600"
+                role="status"
+              >
+                {receiptActionMessage}
+              </p>
             )}
           </section>
         </div>

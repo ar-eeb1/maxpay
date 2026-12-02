@@ -198,15 +198,15 @@ export default function OfflinePaymentReviewsPage() {
                     Receipt ID
                     <input
                       className="min-h-10 rounded-lg border border-slate-200 px-3 text-sm font-normal outline-none focus:border-sky-400 focus:ring-4 focus:ring-sky-100"
-                      inputMode="numeric"
+                      inputMode="text"
                       maxLength={32}
                       onChange={(event) =>
                         setReceiptIds((current) => ({
                           ...current,
-                          [review._id]: event.target.value,
+                          [review._id]: event.target.value.toUpperCase(),
                         }))
                       }
-                      pattern="[0-9]{1,32}"
+                      pattern="([0-9]{1,32}|[0-9A-HJKMNP-TV-Z]{10})"
                       value={receiptIds[review._id] ?? review.receiptId}
                     />
                   </label>

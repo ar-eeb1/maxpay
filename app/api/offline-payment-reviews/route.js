@@ -9,6 +9,7 @@ import withMongoTransaction from "@/lib/withMongoTransaction";
 import { getServerSession } from "next-auth";
 import mongoose from "mongoose";
 import { USER_ROLES } from "@/lib/userRoles";
+import { isValidReceiptId } from "@/lib/receiptId";
 
 async function requireAdmin() {
   const session = await getServerSession(authOptions);
@@ -76,10 +77,13 @@ export async function PATCH(request) {
   if (
     !mongoose.isValidObjectId(reviewId) ||
     !["APPLIED_TO_BILL", "CREDITED_TO_ACCOUNT"].includes(resolution) ||
-    !/^\d{1,32}$/.test(receiptId)
+    !isValidReceiptId(receiptId)
   ) {
     return Response.json(
-      { error: "Review, resolution, and a numeric receipt ID are required." },
+      {
+        error:
+          "Review and resolution are required with a valid receipt ID.",
+      },
       { status: 400 },
     );
   }

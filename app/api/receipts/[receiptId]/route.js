@@ -3,10 +3,11 @@ import connectDB from "@/lib/connectDB";
 import { authOptions } from "@/lib/authOptions";
 import { getCollectionAccess } from "@/lib/collectionAccess";
 import { getServerSession } from "next-auth";
+import { isValidReceiptId } from "@/lib/receiptId";
 
 export async function GET(_request, { params }) {
   const { receiptId } = await params;
-  if (!/^\d{1,32}$/.test(receiptId)) {
+  if (!isValidReceiptId(receiptId)) {
     return Response.json({ error: "Invalid receipt ID." }, { status: 400 });
   }
 

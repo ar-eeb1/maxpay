@@ -5,6 +5,7 @@ import { SessionProvider } from "next-auth/react";
 import { useState } from "react";
 import { Provider as ReduxProvider } from "react-redux";
 import { store } from "@/lib/store";
+import NativeBackHandler from "./NativeBackHandler";
 
 export default function AppProviders({ children }) {
   const [queryClient] = useState(
@@ -24,6 +25,7 @@ export default function AppProviders({ children }) {
       <ReduxProvider store={store}>
         <QueryClientProvider client={queryClient}>
           {children}
+          <NativeBackHandler />
         </QueryClientProvider>
       </ReduxProvider>
     </SessionProvider>

@@ -1,7 +1,14 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 import { signOut, useSession } from "next-auth/react";
+import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "./Sidebar";
 
 const SidebarContext = createContext(null);
@@ -17,6 +24,8 @@ export function useSidebar() {
 }
 
 export default function SidebarProvider({ activePath, children }) {
+  const pathname = usePathname();
+  const router = useRouter();
   const { data: session } = useSession();
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -32,6 +41,29 @@ export default function SidebarProvider({ activePath, children }) {
   const toggleSearch = useCallback(() => {
     setIsSearchOpen((isOpen) => !isOpen);
   }, []);
+
+  useEffect(() => {
+    function handleAppBack(event) {
+      if (isMobileOpen || isSearchOpen) {
+        event.preventDefault();
+        setIsMobileOpen(false);
+        setIsSearchOpen(false);
+      }
+    }
+
+    window.addEventListener("maxpay:back", handleAppBack);
+    return () => window.removeEventListener("maxpay:back", handleAppBack);
+  }, [isMobileOpen, isSearchOpen]);
+
+  const goBack = useCallback(() => {
+    if (window.history.length > 1) {
+      router.back();
+      return;
+    }
+    router.replace(
+      pathname === "/users-collections" ? "/" : "/users-collections",
+    );
+  }, [pathname, router]);
 
   return (
     <SidebarContext.Provider
@@ -56,14 +88,24 @@ export default function SidebarProvider({ activePath, children }) {
         )}
         <div className="min-w-0 flex-1">
           <header className="sticky top-0 z-10 flex h-[60px] items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur md:px-[26px]">
-            <button
-              aria-label={isMobileOpen ? "Close navigation menu" : "Open navigation menu"}
-              className="grid size-9 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 md:hidden"
-              onClick={toggleMobileSidebar}
-              type="button"
-            >
-              <MenuIcon />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                aria-label="Go back"
+                className="grid size-9 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                onClick={goBack}
+                type="button"
+              >
+                <BackIcon />
+              </button>
+              <button
+                aria-label={isMobileOpen ? "Close navigation menu" : "Open navigation menu"}
+                className="grid size-9 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 md:hidden"
+                onClick={toggleMobileSidebar}
+                type="button"
+              >
+                <MenuIcon />
+              </button>
+            </div>
             <div className="ml-auto flex items-center gap-2">
               {isSearchOpen && (
                 <input
@@ -105,6 +147,14 @@ export default function SidebarProvider({ activePath, children }) {
         </div>
       </div>
     </SidebarContext.Provider>
+  );
+}
+
+function BackIcon() {
+  return (
+    <svg aria-hidden="true" fill="none" height="20" viewBox="0 0 24 24" width="20">
+      <path d="M19 12H5m0 0 7-7m-7 7 7 7" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+    </svg>
   );
 }
 
