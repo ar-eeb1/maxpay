@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 const paymentSchema = new mongoose.Schema(
   {
+    clientPaymentId: { type: String, trim: true },
     receiptId: {
       type: String,
       required: true,
@@ -60,6 +61,13 @@ const paymentSchema = new mongoose.Schema(
 );
 
 paymentSchema.index({ customer: 1, receivedAt: -1 });
+paymentSchema.index(
+  { clientPaymentId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { clientPaymentId: { $type: "string" } },
+  },
+);
 paymentSchema.index(
   { receiptId: 1 },
   {

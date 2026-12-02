@@ -3,8 +3,21 @@
 import EntityPage from "@/components/EntityPage";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { USER_ROLES } from "@/lib/userRoles";
+import {
+  createOfflinePayment,
+  getCachedCustomerData,
+  getCachedTransactionTypes,
+  getOfflineMetadata,
+  getOfflinePayments,
+  saveCachedCustomer,
+  saveCachedCustomers,
+  saveSnapshotPage,
+  saveCachedTransactionTypes,
+  searchCachedCustomers,
+  updateOfflinePayment,
+} from "@/lib/offlineStore";
 
 const fieldClasses =
   "min-h-10 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-800 outline-none focus:border-sky-400 focus:ring-4 focus:ring-sky-100";
@@ -41,10 +54,97 @@ async function requestJson(url, options) {
   const result = await response.json();
 
   if (!response.ok) {
-    throw new Error(result.error || "The request could not be completed.");
+    const error = new Error(
+      result.error || "The request could not be completed.",
+    );
+    error.status = response.status;
+    throw error;
   }
 
   return result.data;
+}
+
+function subscribeToConnection(callback) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+function getConnectionStatus() {
+  return navigator.onLine;
+}
+
+function getServerConnectionStatus() {
+  return true;
+}
+
+function isNetworkFailure(error) {
+  return !navigator.onLine || error instanceof TypeError;
+}
+
+async function syncQueuedPayments(accountId, queryClient) {
+  if (!navigator.onLine) return { synced: 0, review: 0, failed: 0 };
+  const pendingPayments = await getOfflinePayments(accountId, [
+    "queued",
+    "syncing",
+    "review",
+    "error",
+  ]);
+  let synced = 0;
+  let review = 0;
+  let failed = 0;
+  for (const payment of pendingPayments) {
+    await updateOfflinePayment(accountId, payment.clientPaymentId, {
+      status: "syncing",
+      syncError: "",
+    });
+    try {
+      const result = await requestJson(
+        `/api/collections/${payment.customerId}/payments`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            offlinePayment: true,
+            clientPaymentId: payment.clientPaymentId,
+            expectedBalance: payment.expectedBalance,
+            billId: payment.billId,
+            receiptId: payment.receiptId,
+            receivedDate: payment.receivedDate,
+            amountReceived: payment.amountReceived,
+            transactionTypeId: payment.transactionTypeId,
+            transactionTypeName: payment.transactionTypeName,
+            transactionTypeTitle: payment.transactionTypeTitle,
+            transactionChannel: payment.transactionChannel,
+            remarks: payment.remarks,
+          }),
+        },
+      );
+      await updateOfflinePayment(accountId, payment.clientPaymentId, {
+        status: result.status === "REVIEW_REQUIRED" ? "review" : "synced",
+        reviewId: result.reviewId ?? null,
+        reviewReason: result.reviewReason ?? "",
+        serverPayment: result.payment ?? null,
+        syncedAt: new Date().toISOString(),
+      });
+      if (result.status === "REVIEW_REQUIRED") review += 1;
+      else synced += 1;
+    } catch (error) {
+      await updateOfflinePayment(accountId, payment.clientPaymentId, {
+        status: isNetworkFailure(error) ? "queued" : "error",
+        syncError: error.message,
+      });
+      failed += 1;
+      if (isNetworkFailure(error)) break;
+    }
+  }
+  await queryClient.invalidateQueries({ queryKey: ["offline-payments", accountId] });
+  await queryClient.invalidateQueries({
+    queryKey: ["collection-user"],
+  });
+  return { synced, review, failed };
 }
 
 function formatDate(value) {
@@ -63,7 +163,38 @@ function getLocalDateValue(date = new Date()) {
 }
 
 function generateReceiptId() {
-  return String(Math.floor(100000000000 + Math.random() * 900000000000));
+  return `${Date.now()}${String(
+    Math.floor(Math.random() * 10_000_000_000_000_000),
+  ).padStart(16, "0")}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]);
+}
+
+function writeOfflineReceipt(receiptWindow, payment) {
+  const rows = [
+    ["Receipt ID", payment.receiptId],
+    ["Customer", payment.customerName],
+    ["Customer ID", payment.customerNumber],
+    ["Internet ID", payment.customerInternetId],
+    ["Bill period", `${months[payment.billMonth - 1]} ${payment.billYear}`],
+    ["Service", getServiceLabel(payment.serviceType)],
+    ["Cash type", payment.transactionTypeTitle],
+    ["Amount received", currency.format(payment.amountReceived)],
+    ["Received on", payment.receivedDate],
+    ["Status", "Saved offline · pending sync"],
+  ];
+  receiptWindow.document.write(
+    `<!doctype html><html><head><title>MaxPay receipt ${escapeHtml(payment.receiptId)}</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:15px system-ui,sans-serif;color:#0f172a;margin:24px auto;max-width:680px;padding:20px}header{border-bottom:1px dashed #94a3b8;padding-bottom:16px;margin-bottom:16px}h1{font-size:22px;margin:6px 0}.brand{color:#0369a1;font-weight:800;letter-spacing:.12em}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt{font-size:11px;color:#64748b;text-transform:uppercase}dd{margin:4px 0 0;font-weight:600}.offline{background:#fffbeb;color:#92400e;padding:10px;border-radius:8px;font-size:13px}@media print{button{display:none}}</style></head><body><header><span class="brand">MAXPAY</span><h1>Payment Receipt</h1><p class="offline">This receipt is stored on this device. It will sync when internet returns.</p></header><dl>${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl><p style="border-top:1px dashed #94a3b8;padding-top:16px;text-align:center;color:#64748b">Thank you for your payment.</p><button onclick="window.print()">Print</button></body></html>`,
+  );
+  receiptWindow.document.close();
 }
 
 function getServiceLabel(serviceType) {
@@ -80,6 +211,14 @@ function getPaymentTypeLabel(paymentType) {
 }
 
 function getPaymentStatus(payment) {
+  if (payment.recordType === "OFFLINE_QUEUED") {
+    return {
+      queued: "OFFLINE_QUEUED",
+      syncing: "OFFLINE_QUEUED",
+      review: "OFFLINE_REVIEW",
+      error: "OFFLINE_ERROR",
+    }[payment.status] ?? "OFFLINE_QUEUED";
+  }
   if (payment.bill?.deletedAt) return "CREDIT_RETURNED";
   if (!payment.bill) return "PAID";
   return (
@@ -124,6 +263,9 @@ function StatusBadge({ status }) {
     DELETED: "border-red-300 bg-red-50 text-red-700",
     CREDIT_RETURNED: "border-emerald-300 bg-emerald-50 text-emerald-700",
     UNPAID: "border-amber-300 bg-amber-50 text-amber-700",
+    OFFLINE_QUEUED: "border-sky-300 bg-sky-50 text-sky-700",
+    OFFLINE_REVIEW: "border-amber-300 bg-amber-50 text-amber-800",
+    OFFLINE_ERROR: "border-red-300 bg-red-50 text-red-700",
   };
   const label = {
     ACTIVE: "Active",
@@ -134,6 +276,9 @@ function StatusBadge({ status }) {
     UNPAID: "Unpaid",
     DELETED: "Deleted",
     CREDIT_RETURNED: "Credited Back",
+    OFFLINE_QUEUED: "Waiting to Sync",
+    OFFLINE_REVIEW: "Admin Review",
+    OFFLINE_ERROR: "Sync Needs Attention",
   }[status] ?? status;
 
   return (
@@ -151,6 +296,12 @@ function UserCollectionsContent() {
   const queryClient = useQueryClient();
   const { data: session } = useSession();
   const isCustomer = session?.user?.role === USER_ROLES.CUSTOMER;
+  const accountId = session?.user?.id ?? "";
+  const isOnline = useSyncExternalStore(
+    subscribeToConnection,
+    getConnectionStatus,
+    getServerConnectionStatus,
+  );
   const currentDate = new Date();
   const [searchText, setSearchText] = useState("");
   const [submittedSearch, setSubmittedSearch] = useState("");
@@ -168,64 +319,214 @@ function UserCollectionsContent() {
   const [manualForm, setManualForm] = useState(null);
   const [message, setMessage] = useState("");
   const [lastReceiptId, setLastReceiptId] = useState("");
+  const [lastReceiptSynced, setLastReceiptSynced] = useState(false);
 
   const searchQuery = useQuery({
-    queryKey: ["collection-user-search", submittedSearch],
-    queryFn: () =>
-      requestJson(
-        `/api/collections?search=${encodeURIComponent(submittedSearch)}`,
-      ),
+    queryKey: ["collection-user-search", accountId, submittedSearch],
+    queryFn: async () => {
+      if (!isOnline) {
+        return accountId
+          ? searchCachedCustomers(accountId, submittedSearch)
+          : [];
+      }
+      try {
+        const results = await requestJson(
+          `/api/collections?search=${encodeURIComponent(submittedSearch)}`,
+        );
+        if (accountId) {
+          await saveCachedCustomers(accountId, results);
+        }
+        return results;
+      } catch (error) {
+        if (!isNetworkFailure(error) || !accountId) throw error;
+        return searchCachedCustomers(accountId, submittedSearch);
+      }
+    },
     enabled: submittedSearch.length >= 2 && !isCustomer,
+    networkMode: "always",
   });
   const userQuery = useQuery({
-    queryKey: ["collection-user", activeUserId],
-    queryFn: () => requestJson(`/api/collections/${activeUserId}`),
+    queryKey: ["collection-user", accountId, activeUserId],
+    queryFn: async () => {
+      if (!isOnline) {
+        const cached = await getCachedCustomerData(accountId, activeUserId);
+        if (!cached) throw new Error("No saved data for this customer. Connect and download collection data first.");
+        return cached;
+      }
+      try {
+        const result = await requestJson(`/api/collections/${activeUserId}`);
+        if (accountId) await saveCachedCustomer(accountId, result);
+        return result;
+      } catch (error) {
+        if (!isNetworkFailure(error) || !accountId) throw error;
+        const cached = await getCachedCustomerData(accountId, activeUserId);
+        if (!cached) throw error;
+        return cached;
+      }
+    },
     enabled: Boolean(activeUserId),
+    networkMode: "always",
   });
   const transactionTypesQuery = useQuery({
-    queryKey: ["records", "transactionType"],
-    queryFn: () => requestJson("/api/transactionType"),
+    queryKey: ["records", "transactionType", accountId],
+    queryFn: async () => {
+      if (!isOnline) return getCachedTransactionTypes(accountId);
+      try {
+        const types = await requestJson("/api/transactionType");
+        if (accountId) await saveCachedTransactionTypes(accountId, types);
+        return types;
+      } catch (error) {
+        if (!isNetworkFailure(error) || !accountId) throw error;
+        return getCachedTransactionTypes(accountId);
+      }
+    },
     enabled: Boolean(session && !isCustomer),
+    networkMode: "always",
+  });
+
+  const snapshotMetadataQuery = useQuery({
+    queryKey: ["offline-snapshot-at", accountId],
+    queryFn: () => getOfflineMetadata(accountId, "lastSnapshotAt"),
+    enabled: Boolean(accountId && !isCustomer),
+  });
+  const offlinePaymentsQuery = useQuery({
+    queryKey: ["offline-payments", accountId],
+    queryFn: () => getOfflinePayments(accountId),
+    enabled: Boolean(accountId && !isCustomer),
+    networkMode: "always",
+  });
+  const downloadSnapshotMutation = useMutation({
+    mutationFn: async () => {
+      if (!accountId) throw new Error("Sign in before downloading collection data.");
+      if (!navigator.onLine) throw new Error("Connect to the internet to download data.");
+
+      const snapshot = {
+        customers: [],
+        bills: [],
+        transactionTypes: [],
+        syncedAt: new Date().toISOString(),
+      };
+      let cursor = "";
+      do {
+        const page = await requestJson(
+          `/api/offline-snapshot${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+        );
+        snapshot.customers.push(...page.customers);
+        snapshot.bills.push(...page.bills);
+        snapshot.transactionTypes.push(...page.transactionTypes);
+        cursor = page.nextCursor ?? "";
+      } while (cursor);
+
+      await saveSnapshotPage(accountId, snapshot, true);
+      return snapshot;
+    },
+    onSuccess: async (snapshot) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["offline-snapshot-at", accountId],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["collection-user-search", accountId],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["offline-payments", accountId],
+      });
+      setMessage(
+        `Offline data saved: ${snapshot.customers.length} customers and ${snapshot.bills.length} outstanding bills.`,
+      );
+    },
   });
 
   const paymentMutation = useMutation({
     mutationFn: async (receiptWindow) => {
+      if (!accountId || !user || !selectedBill || !selectedTransactionType) {
+        throw new Error("Select a saved customer, unpaid bill, and cash type.");
+      }
+      let queuedPayment;
       try {
-        const payment = await requestJson(
-          `/api/collections/${activeUserId}/payments`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              billId: selectedBillId,
-              receiptId,
-              receivedDate,
-              amountReceived: Number(receivedAmount),
-              transactionTypeId,
-            }),
-          },
-        );
-        if (receiptWindow && !receiptWindow.closed) {
-          receiptWindow.location.href = `/receipt/${encodeURIComponent(payment.receiptId)}`;
-        }
-        return payment;
+        queuedPayment = await createOfflinePayment(accountId, {
+        receiptId,
+        customerId: activeUserId,
+        customerName: user.name,
+        customerNumber: user.userNumber,
+        customerInternetId: user.internetId,
+        customerCell: user.cell1,
+        billId: selectedBill._id,
+        billMonth: selectedBill.month,
+        billYear: selectedBill.year,
+        billNetAmount: selectedBill.netAmount,
+        expectedBalance: Number(selectedBill.balance),
+        serviceType: selectedBill.serviceType,
+        paymentType: selectedBill.paymentType,
+        transactionTypeId: selectedTransactionType._id,
+        transactionTypeName: selectedTransactionType.name,
+        transactionTypeTitle: selectedTransactionType.title,
+        transactionChannel: selectedTransactionType.transactionType,
+        amountReceived: Number(receivedAmount),
+        receivedDate,
+        receivedAt: new Date(`${receivedDate}T00:00:00.000Z`).toISOString(),
+        remarks: "",
+          receivedByName: session?.user?.name ?? "Recovery Officer",
+        });
       } catch (error) {
         if (receiptWindow && !receiptWindow.closed) receiptWindow.close();
         throw error;
       }
+      if (receiptWindow && !receiptWindow.closed) {
+        writeOfflineReceipt(receiptWindow, queuedPayment);
+      }
+
+      if (navigator.onLine) {
+        await syncQueuedPayments(accountId, queryClient);
+      }
+      const savedPayments = await getOfflinePayments(accountId);
+      return savedPayments.find(
+        (payment) => payment.clientPaymentId === queuedPayment.clientPaymentId,
+      );
     },
     onSuccess: async (payment) => {
       await queryClient.invalidateQueries({
-        queryKey: ["collection-user", activeUserId],
+        queryKey: ["collection-user", accountId, activeUserId],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["offline-payments", accountId],
       });
       setDialog("");
       setLastReceiptId(payment.receiptId);
+      setLastReceiptSynced(payment.status === "synced");
+      if (payment.status === "review") {
+        setMessage(
+          `Receipt ${payment.receiptId} is saved and waiting for Admin review after sync.`,
+        );
+      } else if (payment.status === "synced") {
+        const amount = payment.serverPayment?.amountReceived ?? payment.amountReceived;
+        setMessage(
+          `Receipt ${payment.receiptId} synced successfully for ${currency.format(amount)}.`,
+        );
+      } else {
+        setMessage(
+          `Receipt ${payment.receiptId} saved on this device. It will sync when internet returns.`,
+        );
+      }
+    },
+  });
+  const syncOfflineMutation = useMutation({
+    mutationFn: () => syncQueuedPayments(accountId, queryClient),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["offline-payments", accountId],
+      });
       setMessage(
-        payment.creditAdded > 0
-          ? `Receipt ${payment.receiptId} recorded. ${currency.format(payment.creditAdded)} is available as ${getServiceLabel(payment.serviceType)} credit.`
-          : `Receipt ${payment.receiptId} recorded successfully.`,
+        `${result.synced} receipt(s) synced, ${result.review} need Admin review, and ${result.failed} need attention.`,
       );
     },
   });
+  useEffect(() => {
+    if (!isOnline || !accountId || isCustomer) return;
+    syncQueuedPayments(accountId, queryClient).catch((error) => {
+      console.error("Unable to synchronize offline payments:", error);
+    });
+  }, [accountId, isCustomer, isOnline, queryClient]);
+
   const manualBillMutation = useMutation({
     mutationFn: () =>
       requestJson("/api/bills/manual", {
@@ -237,7 +538,7 @@ function UserCollectionsContent() {
       }),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({
-        queryKey: ["collection-user", activeUserId],
+        queryKey: ["collection-user", accountId, activeUserId],
       });
       setDialog("");
       setManualForm(null);
@@ -255,7 +556,7 @@ function UserCollectionsContent() {
       }),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({
-        queryKey: ["collection-user", activeUserId],
+        queryKey: ["collection-user", accountId, activeUserId],
       });
       setMessage(
         `Internet recharged through ${formatDate(result.rechargeDate)}. ${currency.format(result.bill.netAmount)} bill created.`,
@@ -269,13 +570,18 @@ function UserCollectionsContent() {
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
-        queryKey: ["collection-user", activeUserId],
+        queryKey: ["collection-user", accountId, activeUserId],
       });
       setMessage("Recharge date removed.");
     },
   });
 
   const searchResults = searchQuery.data ?? [];
+  const offlinePayments = offlinePaymentsQuery.data ?? [];
+  const outstandingOfflinePayments = offlinePayments.filter((payment) =>
+    ["queued", "syncing", "review", "error"].includes(payment.status),
+  );
+  const snapshotSavedAt = snapshotMetadataQuery.data;
   const data = userQuery.data;
   const user = data?.user;
   const bills = data?.bills ?? [];
@@ -283,7 +589,7 @@ function UserCollectionsContent() {
   const paidHistory = [
     ...payments.map((payment) => ({
       ...payment,
-      recordType: "PAYMENT",
+      recordType: payment.recordType ?? "PAYMENT",
     })),
     ...bills
       .filter((bill) => bill.creditApplied > 0)
@@ -309,6 +615,9 @@ function UserCollectionsContent() {
   const transactionTypes = (transactionTypesQuery.data ?? []).filter(
     (transactionType) => transactionType.status === "ACTIVATED",
   );
+  const selectedTransactionType = transactionTypes.find(
+    (type) => type._id === transactionTypeId,
+  );
   const unpaidBills = bills.filter(
     (bill) => !bill.deletedAt && bill.balance > 0,
   );
@@ -320,6 +629,8 @@ function UserCollectionsContent() {
     userQuery.error ??
     transactionTypesQuery.error ??
     paymentMutation.error ??
+    downloadSnapshotMutation.error ??
+    syncOfflineMutation.error ??
     manualBillMutation.error ??
     rechargeMutation.error ??
     removeRechargeDateMutation.error;
@@ -349,13 +660,14 @@ function UserCollectionsContent() {
     setReceivedAmount(String(bill.balance));
     setTransactionTypeId(transactionTypes[0]._id);
     setLastReceiptId("");
+    setLastReceiptSynced(false);
     paymentMutation.reset();
     setDialog("payment");
     setMessage("");
   }
 
   function openManualBill() {
-    if (!user) return;
+    if (!user || !isOnline) return;
     const serviceType = getAvailableServices(user)[0];
     const pricing = getPricing(user, serviceType);
     setManualForm({
@@ -373,6 +685,7 @@ function UserCollectionsContent() {
   }
 
   function openRecharge() {
+    if (!isOnline) return;
     setShowMore(false);
     setMessage("");
     rechargeMutation.reset();
@@ -386,6 +699,7 @@ function UserCollectionsContent() {
   }
 
   function removeRechargeDate() {
+    if (!isOnline) return;
     setShowMore(false);
     setMessage("");
     removeRechargeDateMutation.reset();
@@ -411,6 +725,99 @@ function UserCollectionsContent() {
   return (
     <EntityPage pageId="usersCollection">
       <div className="grid gap-5">
+        {!isCustomer && session?.user && (
+          <section className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-[1fr_auto] md:items-center">
+            <div className="flex items-start gap-3">
+              <span
+                className={`mt-1 size-2.5 shrink-0 rounded-full ${
+                  isOnline ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+              />
+              <div>
+                <h2 className="m-0 text-sm font-bold text-slate-900">
+                  {isOnline ? "Offline collections ready" : "You are offline"}
+                </h2>
+                <p className="mb-0 mt-1 text-xs leading-relaxed text-slate-500">
+                  {snapshotSavedAt
+                    ? `Cached collection data on ${formatDate(snapshotSavedAt)}. `
+                    : "Download customers, outstanding bills, and cash types before going offline. "}
+                  {outstandingOfflinePayments.length > 0
+                    ? `${outstandingOfflinePayments.length} saved receipt(s) need attention or synchronization.`
+                    : "Offline receipts are saved on this device and will sync when connected."}
+                </p>
+                {outstandingOfflinePayments.length > 0 && (
+                  <ul className="mb-0 mt-2 grid gap-1 pl-4 text-xs text-slate-600">
+                    {outstandingOfflinePayments.slice(0, 4).map((payment) => (
+                      <li key={payment.clientPaymentId}>
+                        Receipt {payment.receiptId} ·{" "}
+                        {currency.format(payment.amountReceived)} ·{" "}
+                        {payment.status === "review"
+                          ? "Admin review required"
+                          : payment.status === "error"
+                            ? payment.syncError || "Sync needs attention"
+                            : payment.status === "syncing"
+                              ? "Syncing"
+                              : "Waiting to sync"}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 md:justify-end">
+              <button
+                className="min-h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={
+                  !isOnline ||
+                  downloadSnapshotMutation.isPending ||
+                  snapshotMetadataQuery.isLoading
+                }
+                onClick={() => downloadSnapshotMutation.mutate()}
+                type="button"
+              >
+                {downloadSnapshotMutation.isPending
+                  ? "Downloading data…"
+                  : snapshotSavedAt
+                    ? "Refresh offline data"
+                    : "Download for offline"}
+              </button>
+              <button
+                className="min-h-10 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={
+                  !isOnline ||
+                  outstandingOfflinePayments.length === 0 ||
+                  syncOfflineMutation.isPending
+                }
+                onClick={() => syncOfflineMutation.mutate()}
+                type="button"
+              >
+                {syncOfflineMutation.isPending
+                  ? "Syncing…"
+                  : `Sync receipts${outstandingOfflinePayments.length ? ` (${outstandingOfflinePayments.length})` : ""}`}
+              </button>
+              {session.user.role === USER_ROLES.ADMIN &&
+                outstandingOfflinePayments.some(
+                  (payment) => payment.status === "review",
+                ) && (
+                  <a
+                    className="inline-flex min-h-10 items-center rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-900 no-underline hover:bg-amber-100"
+                    href="/offline-payment-reviews"
+                  >
+                    Review conflicts
+                  </a>
+                )}
+            </div>
+            {downloadSnapshotMutation.isPending && (
+              <p
+                className="m-0 text-xs text-slate-500 md:col-span-2"
+                role="status"
+              >
+                Downloading collection data in batches. Keep this page open
+                until it finishes.
+              </p>
+            )}
+          </section>
+        )}
         <section
           aria-label="User collection details"
           className="grid gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:p-6"
@@ -458,6 +865,7 @@ function UserCollectionsContent() {
                 <div className="absolute right-0 top-full z-20 mt-1 grid w-48 rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl">
                   <button
                     className="rounded-md px-3 py-2 text-left text-[13px] hover:bg-slate-50"
+                    disabled={!isOnline}
                     onClick={openManualBill}
                     type="button"
                   >
@@ -465,7 +873,7 @@ function UserCollectionsContent() {
                   </button>
                   <button
                     className="rounded-md px-3 py-2 text-left text-[13px] hover:bg-slate-50 disabled:opacity-50"
-                    disabled={!["INTERNET", "BOTH"].includes(user.connectionType)}
+                    disabled={!isOnline || !["INTERNET", "BOTH"].includes(user.connectionType)}
                     onClick={openRecharge}
                     type="button"
                   >
@@ -473,7 +881,7 @@ function UserCollectionsContent() {
                   </button>
                   <button
                     className="rounded-md px-3 py-2 text-left text-[13px] hover:bg-slate-50 disabled:opacity-50"
-                    disabled={!user.rechargeDate}
+                    disabled={!isOnline || !user.rechargeDate}
                     onClick={removeRechargeDate}
                     type="button"
                   >
@@ -599,6 +1007,7 @@ function UserCollectionsContent() {
                 </button>
                 <button
                   className="min-h-10 rounded-lg bg-sky-600 px-4 text-[13px] font-semibold text-white hover:bg-sky-700"
+                  disabled={!isOnline}
                   onClick={openManualBill}
                   type="button"
                 >
@@ -607,6 +1016,7 @@ function UserCollectionsContent() {
                 <button
                   className="min-h-10 rounded-lg bg-sky-600 px-4 text-[13px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
                   disabled={
+                    !isOnline ||
                     !["INTERNET", "BOTH"].includes(user.connectionType) ||
                     rechargeMutation.isPending
                   }
@@ -618,6 +1028,7 @@ function UserCollectionsContent() {
                 <button
                   className="min-h-10 rounded-lg bg-amber-500 px-4 text-[13px] font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
                   disabled={
+                    !isOnline ||
                     !user.rechargeDate || removeRechargeDateMutation.isPending
                   }
                   onClick={removeRechargeDate}
@@ -654,7 +1065,7 @@ function UserCollectionsContent() {
             role="status"
           >
             {message}
-            {lastReceiptId && (
+            {lastReceiptId && lastReceiptSynced && isOnline && (
               <a
                 className="font-semibold underline"
                 href={`/receipt/${encodeURIComponent(lastReceiptId)}`}
@@ -812,7 +1223,7 @@ function UserCollectionsContent() {
                       </tr>
                     ) : (
                       paidHistory.map((payment) => (
-                        <tr className="hover:bg-slate-50" key={payment._id}>
+                        <tr className="hover:bg-slate-50" key={payment._id ?? payment.clientPaymentId}>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
                             {payment.receiptId ??
                               payment.bill?._id?.slice(-8).toUpperCase() ??
@@ -821,6 +1232,8 @@ function UserCollectionsContent() {
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
                             {payment.bill
                               ? `${months[payment.bill.month - 1]?.slice(0, 3)} ${payment.bill.year}`
+                              : payment.billMonth
+                                ? `${months[payment.billMonth - 1]?.slice(0, 3)} ${payment.billYear}`
                               : "—"}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">

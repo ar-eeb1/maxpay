@@ -6,14 +6,6 @@ function isAllowedApiRequest(pathname, method, role) {
   if (role === USER_ROLES.ADMIN) return true;
 
   if (
-    pathname === "/api/collections" &&
-    method === "GET" &&
-    role === USER_ROLES.RECOVERY_OFFICER
-  ) {
-    return true;
-  }
-
-  if (
     /^\/api\/collections\/[^/]+$/.test(pathname) &&
     method === "GET" &&
     [USER_ROLES.RECOVERY_OFFICER, USER_ROLES.CUSTOMER].includes(role)
@@ -37,6 +29,22 @@ function isAllowedApiRequest(pathname, method, role) {
     return true;
   }
 
+  if (
+    pathname === "/api/offline-snapshot" &&
+    method === "GET" &&
+    role === USER_ROLES.RECOVERY_OFFICER
+  ) {
+    return true;
+  }
+
+  if (
+    pathname === "/api/collections" &&
+    method === "GET" &&
+    role === USER_ROLES.RECOVERY_OFFICER
+  ) {
+    return true;
+  }
+
   return (
     /^\/api\/receipts\/[^/]+$/.test(pathname) &&
     method === "GET" &&
@@ -46,7 +54,11 @@ function isAllowedApiRequest(pathname, method, role) {
 
 export async function proxy(request) {
   const { pathname } = request.nextUrl;
-  if (pathname === "/sign-in" || pathname.startsWith("/api/auth/")) {
+  if (
+    pathname === "/sign-in" ||
+    pathname.startsWith("/api/auth/") ||
+    ["/sw.js", "/offline.html", "/manifest.webmanifest"].includes(pathname)
+  ) {
     return NextResponse.next();
   }
 

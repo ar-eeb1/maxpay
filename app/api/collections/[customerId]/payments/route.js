@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Bill from "@/models/Bill";
 import Customer from "@/models/Customer";
+import OfflinePaymentReview from "@/models/OfflinePaymentReview";
 import Payment from "@/models/Payment";
 import RecoveryOfficer from "@/models/RecoveryOfficer";
 import TransactionType from "@/models/TransactionType";
@@ -31,6 +32,9 @@ export async function POST(request, { params }) {
 
   const billId = input?.billId;
   const transactionTypeId = input?.transactionTypeId;
+  const clientPaymentId =
+    typeof input?.clientPaymentId === "string" ? input.clientPaymentId : "";
+  const isOfflinePayment = input?.offlinePayment === true;
   const receiptId = String(input?.receiptId ?? "").trim();
   const receivedDate = String(input?.receivedDate ?? "");
   const amount = Number(input?.amountReceived);
@@ -42,6 +46,17 @@ export async function POST(request, { params }) {
   }
   if (!mongoose.isValidObjectId(transactionTypeId)) {
     return Response.json({ error: "Select a cash type." }, { status: 400 });
+  }
+  if (
+    isOfflinePayment &&
+    (!/^[\da-f-]{36}$/i.test(clientPaymentId) ||
+      !Number.isFinite(Number(input?.expectedBalance)) ||
+      Number(input.expectedBalance) < 0)
+  ) {
+    return Response.json(
+      { error: "Offline payment sync details are invalid." },
+      { status: 400 },
+    );
   }
   if (!/^\d{1,32}$/.test(receiptId)) {
     return Response.json(
@@ -92,7 +107,7 @@ export async function POST(request, { params }) {
       return Response.json({ error: "You cannot record payments." }, { status: 403 });
     }
 
-    const payment = await withMongoTransaction(async (session) => {
+    const result = await withMongoTransaction(async (session) => {
       const customer = await Customer.findOne({
         _id: customerId,
         deletedAt: null,
@@ -111,22 +126,36 @@ export async function POST(request, { params }) {
         );
       }
 
+      if (isOfflinePayment) {
+        const [existingPayment, existingReview] = await Promise.all([
+          Payment.findOne({ clientPaymentId }).session(session),
+          OfflinePaymentReview.findOne({ clientPaymentId }).session(session),
+        ]);
+        if (existingPayment) {
+          return { status: "SYNCED", payment: existingPayment.toObject() };
+        }
+        if (existingReview) {
+          return {
+            status: "REVIEW_REQUIRED",
+            reviewId: String(existingReview._id),
+            receiptId: existingReview.receiptId,
+            reviewReason: existingReview.reviewReason,
+          };
+        }
+      }
+
       const bill = await Bill.findOne({
         _id: billId,
         customer: customerId,
-        deletedAt: null,
       }).session(session);
       if (!bill) {
         throw new BillingError(404, "BILL_NOT_FOUND", "Bill not found.");
       }
 
-      const transactionType = await TransactionType.findOne({
-        _id: transactionTypeId,
-        status: "ACTIVATED",
-      })
+      const transactionType = await TransactionType.findById(transactionTypeId)
         .session(session)
-        .select("_id name title transactionType");
-      if (!transactionType) {
+        .select("_id name title transactionType status");
+      if (!transactionType && !isOfflinePayment) {
         throw new BillingError(
           400,
           "TRANSACTION_TYPE_NOT_ACTIVE",
@@ -135,6 +164,84 @@ export async function POST(request, { params }) {
       }
 
       const balance = getBillBalance(bill);
+      const expectedBalance = Number(input?.expectedBalance);
+      const hasBalanceConflict =
+        isOfflinePayment &&
+        (Boolean(bill.deletedAt) ||
+          !transactionType ||
+          transactionType.status !== "ACTIVATED" ||
+          Math.round(balance * 100) !== Math.round(expectedBalance * 100));
+
+      if (hasBalanceConflict) {
+        const reason = bill.deletedAt
+          ? "The selected bill was deleted after this device downloaded data."
+          : !transactionType || transactionType.status !== "ACTIVATED"
+            ? "The selected transaction type is no longer active."
+            : `The bill balance changed from ${expectedBalance.toFixed(2)} to ${balance.toFixed(2)} while this device was offline.`;
+        const [review] = await OfflinePaymentReview.create(
+          [
+            {
+              clientPaymentId,
+              receiptId,
+              customer: customer._id,
+              bill: bill._id,
+              serviceType: bill.serviceType,
+              paymentType: bill.paymentType,
+              month: bill.month,
+              year: bill.year,
+              netAmount: bill.netAmount,
+              expectedBalance,
+              actualBalance: balance,
+              transactionType: transactionTypeId,
+              transactionTypeName:
+                transactionType?.name ??
+                String(input?.transactionTypeName ?? "Offline payment").slice(
+                  0,
+                  120,
+                ),
+              transactionTypeTitle:
+                transactionType?.title ??
+                String(input?.transactionTypeTitle ?? "Offline payment").slice(
+                  0,
+                  120,
+                ),
+              transactionChannel:
+                transactionType?.transactionType ??
+                String(input?.transactionChannel ?? "Unavailable").slice(0, 120),
+              amountReceived: roundedAmount,
+              receivedAt,
+              remarks,
+              receivedBy: access.officer?._id,
+              receivedByRole: access.officer
+                ? USER_ROLES.RECOVERY_OFFICER
+                : USER_ROLES.ADMIN,
+              receivedByName:
+                access.officer?.name ?? authSession.user.name ?? "Admin",
+              receivedByOperatorId: access.officer?.operatorId ?? null,
+              receivedByCell: access.officer?.cell ?? "",
+              createdByUser: authSession.user.id,
+              reviewReason: reason,
+              status: "OPEN",
+            },
+          ],
+          { session },
+        );
+        return {
+          status: "REVIEW_REQUIRED",
+          reviewId: String(review._id),
+          receiptId,
+          reviewReason: reason,
+        };
+      }
+
+      if (!isOfflinePayment && transactionType?.status !== "ACTIVATED") {
+        throw new BillingError(
+          400,
+          "TRANSACTION_TYPE_NOT_ACTIVE",
+          "Select an active transaction type.",
+        );
+      }
+
       if (balance <= 0) {
         throw new BillingError(
           409,
@@ -167,15 +274,28 @@ export async function POST(request, { params }) {
       const [record] = await Payment.create(
         [
           {
+            clientPaymentId: isOfflinePayment ? clientPaymentId : undefined,
             receiptId,
             bill: bill._id,
             customer: bill.customer,
             serviceType: bill.serviceType,
             paymentType: bill.paymentType,
             transactionType: transactionType._id,
-            transactionTypeName: transactionType.name,
-            transactionTypeTitle: transactionType.title,
-            transactionChannel: transactionType.transactionType,
+            transactionTypeName:
+              transactionType?.name ??
+              String(input?.transactionTypeName ?? "Offline payment").slice(
+                0,
+                120,
+              ),
+            transactionTypeTitle:
+              transactionType?.title ??
+              String(input?.transactionTypeTitle ?? "Offline payment").slice(
+                0,
+                120,
+              ),
+            transactionChannel:
+              transactionType?.transactionType ??
+              String(input?.transactionChannel ?? "Unavailable").slice(0, 120),
             amountReceived,
             amountApplied,
             creditAdded,
@@ -193,10 +313,13 @@ export async function POST(request, { params }) {
         { session },
       );
 
-      return record.toObject();
+      return { status: "SYNCED", payment: record.toObject() };
     });
 
-    return Response.json({ data: payment }, { status: 201 });
+    return Response.json(
+      { data: result },
+      { status: result.status === "REVIEW_REQUIRED" ? 202 : 201 },
+    );
   } catch (error) {
     if (error?.code === 11000 && error.keyPattern?.receiptId) {
       return Response.json(
