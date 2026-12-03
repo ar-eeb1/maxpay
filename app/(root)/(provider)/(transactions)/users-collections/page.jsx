@@ -26,6 +26,10 @@ import {
 } from "@/lib/receiptImage";
 import { generateReceiptId } from "@/lib/receiptId";
 import {
+  allocateAmountAcrossBills,
+  sortBillsOldestFirst,
+} from "@/lib/paymentAllocation";
+import {
   createOfflinePayment,
   getCachedCustomerData,
   getCachedTransactionTypes,
@@ -142,6 +146,8 @@ async function syncQueuedPayments(accountId, queryClient) {
             offlinePayment: true,
             clientPaymentId: payment.clientPaymentId,
             expectedBalance: payment.expectedBalance,
+            expectedOutstanding: payment.expectedOutstanding,
+            allocateAcrossBills: payment.allocateAcrossBills,
             billId: payment.billId,
             receiptId: payment.receiptId,
             receivedAt: payment.receivedAt,
@@ -264,6 +270,18 @@ function writeOfflineReceipt(receiptWindow, payment, imageDataUrl) {
   const imageError = imageDataUrl
     ? ""
     : "<p role=\"alert\">The payment was saved, but its PNG could not be generated.</p>";
+  const allocationRows = (payment.allocations ?? [])
+    .map((allocation) => {
+      const month = allocation.billMonth ?? allocation.bill?.month;
+      const year = allocation.billYear ?? allocation.bill?.year;
+      const serviceType = allocation.serviceType ?? allocation.bill?.serviceType;
+      if (!month || !year || !allocation.amountApplied) return "";
+      const label = `${months[month - 1]?.slice(0, 3)} ${year} · ${getServiceLabel(serviceType)} · ${currency.format(allocation.amountApplied)}`;
+      return `<li>${escapeHtml(label)}</li>`;
+    })
+    .filter(Boolean)
+    .join("");
+  const allocationList = allocationRows ? `<ul>${allocationRows}</ul>` : "";
   const image = imageDataUrl
     ? `<img id="receipt-image" src="${imageDataUrl}" alt="MaxPay payment receipt ${receiptId}">`
     : "";
@@ -272,7 +290,7 @@ function writeOfflineReceipt(receiptWindow, payment, imageDataUrl) {
     : "";
   receiptWindow.document.open();
   receiptWindow.document.write(
-    `<!doctype html><html><head><title>MaxPay receipt ${receiptId}</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:15px system-ui,sans-serif;color:#0f172a;margin:24px auto;max-width:760px;padding:20px}main{display:grid;gap:16px}img{display:block;width:100%;height:auto;border:1px solid #e2e8f0;border-radius:12px}nav{display:flex;flex-wrap:wrap;gap:10px}a,button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:0;border-radius:8px;background:#0284c7;color:white;padding:0 16px;font:600 14px system-ui;text-decoration:none}button{cursor:pointer}p{color:#64748b}@media print{nav{display:none}}</style></head><body data-receipt-id="${receiptId}" data-customer-name="${customerName}" data-amount="${amount}" data-share-message="${message}"><main><h1>Payment receipt</h1><p>Receipt ${receiptId} for ${customerName} · ${amount}</p>${image}${imageError}<nav>${actions}</nav><p id="share-status" aria-live="polite">Choose Share PNG and select WhatsApp, or download the image to attach it manually.</p></main><script>const image=document.getElementById("receipt-image");const button=document.getElementById("share-receipt");if(button){button.addEventListener("click",async()=>{const {receiptId,customerName,amount,shareMessage}=document.body.dataset;const imageDataUrl=image.src;if(window.Capacitor?.isNativePlatform?.()&&window.opener){window.opener.postMessage({type:"maxpay:share-receipt-png",imageDataUrl,receiptId,customerName,amountReceived:amount},location.origin);return;}try{const blob=await(await fetch(imageDataUrl)).blob();const file=new File([blob],"MaxPay-receipt-"+receiptId+".png",{type:"image/png"});if(navigator.share&&navigator.canShare?.({files:[file]})){await navigator.share({title:"MaxPay payment receipt",text:shareMessage,files:[file]});return;}document.getElementById("share-status").textContent="Image sharing is not available here. Download the PNG and attach it in WhatsApp.";}catch(error){if(error.name!=="AbortError")document.getElementById("share-status").textContent="Unable to share the PNG. Download it and attach it in WhatsApp.";}});}</script></body></html>`,
+    `<!doctype html><html><head><title>MaxPay receipt ${receiptId}</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:15px system-ui,sans-serif;color:#0f172a;margin:24px auto;max-width:760px;padding:20px}main{display:grid;gap:16px}img{display:block;width:100%;height:auto;border:1px solid #e2e8f0;border-radius:12px}nav{display:flex;flex-wrap:wrap;gap:10px}a,button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:0;border-radius:8px;background:#0284c7;color:white;padding:0 16px;font:600 14px system-ui;text-decoration:none}button{cursor:pointer}p{color:#64748b}@media print{nav{display:none}}</style></head><body data-receipt-id="${receiptId}" data-customer-name="${customerName}" data-amount="${amount}" data-share-message="${message}"><main><h1>Payment receipt</h1><p>Receipt ${receiptId} for ${customerName} · ${amount}</p>${allocationList}${image}${imageError}<nav>${actions}</nav><p id="share-status" aria-live="polite">Choose Share PNG and select WhatsApp, or download the image to attach it manually.</p></main><script>const image=document.getElementById("receipt-image");const button=document.getElementById("share-receipt");if(button){button.addEventListener("click",async()=>{const {receiptId,customerName,amount,shareMessage}=document.body.dataset;const imageDataUrl=image.src;if(window.Capacitor?.isNativePlatform?.()&&window.opener){window.opener.postMessage({type:"maxpay:share-receipt-png",imageDataUrl,receiptId,customerName,amountReceived:amount},location.origin);return;}try{const blob=await(await fetch(imageDataUrl)).blob();const file=new File([blob],"MaxPay-receipt-"+receiptId+".png",{type:"image/png"});if(navigator.share&&navigator.canShare?.({files:[file]})){await navigator.share({title:"MaxPay payment receipt",text:shareMessage,files:[file]});return;}document.getElementById("share-status").textContent="Image sharing is not available here. Download the PNG and attach it in WhatsApp.";}catch(error){if(error.name!=="AbortError")document.getElementById("share-status").textContent="Unable to share the PNG. Download it and attach it in WhatsApp.";}});}</script></body></html>`,
   );
   receiptWindow.document.close();
 }
@@ -288,6 +306,39 @@ function getPaymentTypeLabel(paymentType) {
     RECHARGE: "Recharge",
     CREDIT_APPLIED: "Credit Applied",
   }[paymentType] ?? paymentType;
+}
+
+function getPaymentAllocationBills(payment) {
+  const allocations = payment.allocations ?? [];
+  const bills = allocations
+    .map((allocation) =>
+      allocation.bill?.month ? allocation.bill : allocation,
+    )
+    .filter((bill) => bill.month || bill.billMonth);
+  return bills.length > 0 ? bills : payment.bill ? [payment.bill] : [];
+}
+
+function getPaymentPeriodsLabel(payment) {
+  return [
+    ...new Set(
+      getPaymentAllocationBills(payment).map((bill) => {
+        const month = bill.month ?? bill.billMonth;
+        const year = bill.year ?? bill.billYear;
+        return `${months[month - 1]?.slice(0, 3)} ${year}`;
+      }),
+    ),
+  ].join(", ") || "—";
+}
+
+function getPaymentServicesLabel(payment) {
+  return [
+    ...new Set(
+      getPaymentAllocationBills(payment)
+        .map((bill) => bill.serviceType)
+        .filter(Boolean)
+        .map(getServiceLabel),
+    ),
+  ].join(" + ") || getServiceLabel(payment.serviceType);
 }
 
 function getPaymentStatus(payment) {
@@ -421,11 +472,9 @@ function UserCollectionsContent() {
     : selectedUserId;
   const [showMore, setShowMore] = useState(false);
   const [dialog, setDialog] = useState("");
-  const [selectedBillId, setSelectedBillId] = useState("");
   const [receiptId, setReceiptId] = useState("");
   const [receivedAtLocal, setReceivedAtLocal] = useState("");
   const [receivedAmount, setReceivedAmount] = useState("");
-  const [markingBillPaid, setMarkingBillPaid] = useState(false);
   const [transactionTypeId, setTransactionTypeId] = useState("");
   const [manualForm, setManualForm] = useState(null);
   const [message, setMessage] = useState("");
@@ -625,10 +674,23 @@ function UserCollectionsContent() {
       if (!accountId || !user || !selectedBill || !selectedTransactionType) {
         throw new Error("Select a saved customer, unpaid bill, and cash type.");
       }
+      const allocationPlan = allocateAmountAcrossBills(
+        unpaidBills,
+        Number(receivedAmount),
+      );
       let queuedPayment;
       try {
         queuedPayment = await createOfflinePayment(accountId, {
         receiptId,
+        allocateAcrossBills: true,
+        allocations: allocationPlan.allocations.map((allocation) => ({
+          billId: allocation.billId,
+          amountApplied: allocation.amountApplied,
+          billMonth: allocation.bill.month,
+          billYear: allocation.bill.year,
+          serviceType: allocation.bill.serviceType,
+        })),
+        expectedOutstanding: outstandingTotal,
         customerId: activeUserId,
         customerName: user.name,
         customerNumber: user.userNumber,
@@ -638,7 +700,7 @@ function UserCollectionsContent() {
         billMonth: selectedBill.month,
         billYear: selectedBill.year,
         billNetAmount: selectedBill.netAmount,
-        expectedBalance: Number(selectedBill.balance),
+        expectedBalance: outstandingTotal,
         serviceType: selectedBill.serviceType,
         paymentType: selectedBill.paymentType,
         transactionTypeId: selectedTransactionType._id,
@@ -855,6 +917,18 @@ function UserCollectionsContent() {
   const unpaidBills = bills.filter(
     (bill) => !bill.deletedAt && bill.balance > 0,
   );
+  const oldestFirstUnpaidBills = sortBillsOldestFirst(unpaidBills);
+  const billHistory = sortBillsOldestFirst(
+    bills.filter((bill) => !bill.deletedAt),
+  );
+  const outstandingTotal = oldestFirstUnpaidBills.reduce(
+    (total, bill) => total + Number(bill.balance || 0),
+    0,
+  );
+  const paymentAllocationPreview = allocateAmountAcrossBills(
+    oldestFirstUnpaidBills,
+    Number(receivedAmount),
+  );
   const creditBalance =
     Number(user?.internetCreditBalance || 0) +
     Number(user?.cableCreditBalance || 0);
@@ -888,14 +962,12 @@ function UserCollectionsContent() {
     setMessage("");
   }
 
-  function openPaymentDialog(billId = unpaidBills[0]?._id, markPaid = false) {
-    const bill = unpaidBills.find((entry) => entry._id === billId);
+  function openPaymentDialog() {
+    const bill = oldestFirstUnpaidBills[0];
     if (!bill || transactionTypes.length === 0) return;
-    setSelectedBillId(billId);
-    setMarkingBillPaid(markPaid);
     setReceiptId(generateReceiptId());
     setReceivedAtLocal(getLocalDateTimeValue());
-    setReceivedAmount(String(bill.balance));
+    setReceivedAmount(String(outstandingTotal));
     setTransactionTypeId(transactionTypes[0]._id);
     setLastReceiptId("");
     setLastReceiptSynced(false);
@@ -1060,9 +1132,7 @@ function UserCollectionsContent() {
     markUnpaidMutation.mutate(payment._id);
   }
 
-  const selectedBill = unpaidBills.find(
-    (bill) => bill._id === selectedBillId,
-  );
+  const selectedBill = oldestFirstUnpaidBills[0];
 
   return (
     <EntityPage pageId="usersCollection">
@@ -1421,22 +1491,27 @@ function UserCollectionsContent() {
 
         {user && (
             <section
-              aria-label="Unpaid history"
+              aria-label="Bill history"
               className="overflow-hidden border-t border-slate-200 pt-4"
             >
-              <div className="border-b border-slate-200 px-1 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-1 pb-3">
                 <h2 className="m-0 text-sm font-bold text-slate-900">
-                  Unpaid History
+                  Bill History
                 </h2>
+                <p className="m-0 text-sm font-bold text-slate-800">
+                  Total balance: {currency.format(outstandingTotal)}
+                </p>
               </div>
               <div className="overflow-x-auto">
-                <table className="min-w-[760px] divide-y divide-slate-200 text-left">
+                <table className="min-w-[920px] divide-y divide-slate-200 text-left">
                   <thead className="bg-slate-50">
                     <tr>
                       {[
                         "Month/Year",
-                        "Collection Type",
-                        "Payment Type",
+                        "Service",
+                        "Bill Type",
+                        "Bill Amount",
+                        "Paid",
                         "Balance",
                         "Status",
                         "Options",
@@ -1455,22 +1530,22 @@ function UserCollectionsContent() {
                       <tr>
                         <td
                           className="py-12 text-center text-sm text-slate-500"
-                          colSpan={6}
+                          colSpan={8}
                         >
                           Loading bills…
                         </td>
                       </tr>
-                    ) : unpaidBills.length === 0 ? (
+                    ) : billHistory.length === 0 ? (
                       <tr>
                         <td
                           className="py-12 text-center text-sm text-slate-500"
-                          colSpan={6}
+                          colSpan={8}
                         >
-                          No unpaid bills.
+                          No bill history.
                         </td>
                       </tr>
                     ) : (
-                      unpaidBills.map((bill) => (
+                      billHistory.map((bill) => (
                         <tr
                           className="odd:bg-slate-50/70 hover:bg-sky-50/60"
                           key={bill._id}
@@ -1484,6 +1559,18 @@ function UserCollectionsContent() {
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
                             {getPaymentTypeLabel(bill.paymentType)}
                           </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
+                            {currency.format(bill.netAmount)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
+                            {currency.format(
+                              Math.max(
+                                0,
+                                Number(bill.netAmount || 0) -
+                                  Number(bill.balance || 0),
+                              ),
+                            )}
+                          </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] font-semibold text-slate-800">
                             {currency.format(bill.balance)}
                           </td>
@@ -1492,28 +1579,17 @@ function UserCollectionsContent() {
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">
-                              <button
-                                className="min-h-8 rounded-md border border-sky-200 px-3 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
-                                disabled={transactionTypes.length === 0}
-                                onClick={() => openPaymentDialog(bill._id)}
-                                type="button"
-                              >
-                                Receive
-                              </button>
-                              {!isCustomer && (
+                              {bill.balance > 0 && (
                                 <button
-                                  className="min-h-8 rounded-md border border-emerald-200 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                                  className="min-h-8 rounded-md border border-sky-200 px-3 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
                                   disabled={transactionTypes.length === 0}
-                                  onClick={() =>
-                                    openPaymentDialog(bill._id, true)
-                                  }
-                                  title="Record the full remaining balance as a payment"
+                                  onClick={openPaymentDialog}
                                   type="button"
                                 >
-                                  Mark paid
+                                  Receive
                                 </button>
                               )}
-                              {isAdmin && (
+                              {isAdmin && bill.balance > 0 && (
                                 <button
                                   className="min-h-8 rounded-md border border-red-200 px-3 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
                                   disabled={
@@ -1601,8 +1677,8 @@ function UserCollectionsContent() {
                     <tr>
                       {[
                         "Receipt ID",
-                        "Month/Year",
-                        "Collection Type",
+                        "Bill Periods",
+                        "Services Applied",
                         "Payment Type",
                         "Received Amount",
                         "Received Date",
@@ -1648,14 +1724,10 @@ function UserCollectionsContent() {
                               "—"}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
-                            {payment.bill
-                              ? `${months[payment.bill.month - 1]?.slice(0, 3)} ${payment.bill.year}`
-                              : payment.billMonth
-                                ? `${months[payment.billMonth - 1]?.slice(0, 3)} ${payment.billYear}`
-                              : "—"}
+                            {getPaymentPeriodsLabel(payment)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
-                            {getServiceLabel(payment.serviceType)}
+                            {getPaymentServicesLabel(payment)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">
                             {getPaymentTypeLabel(payment.paymentType)}
@@ -1758,11 +1830,7 @@ function UserCollectionsContent() {
                 className="m-0 text-base font-semibold text-slate-800"
                 id="collection-dialog-title"
               >
-                {dialog === "payment"
-                  ? markingBillPaid
-                    ? "Mark Bill as Paid"
-                    : "Receive Payment"
-                  : "Add User Bill"}
+                {dialog === "payment" ? "Receive Payment" : "Add User Bill"}
               </h2>
               <p className="mb-0 mt-1 text-[13px] text-slate-500">
                 {user.name} · ID {user.userNumber ?? "—"} · {user.internetId}
@@ -1784,53 +1852,92 @@ function UserCollectionsContent() {
                   });
                 }}
               >
-                <div className="overflow-x-auto rounded-lg border border-slate-200">
-                  <table className="min-w-[620px] w-full text-left">
-                    <thead className="bg-slate-50">
-                      <tr>
-                        {[
-                          "Cust ID",
-                          "Name",
-                          "Month/Year",
-                          "Type",
-                          "Net Amount",
-                        ].map((heading) => (
-                          <th
-                            className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-500"
-                            key={heading}
-                          >
-                            {heading}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td className="whitespace-nowrap px-3 py-2 text-[13px]">
-                          {user.userNumber ?? "—"}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[13px]">
-                          {user.name}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[13px]">
-                          {selectedBill
-                            ? `${months[selectedBill.month - 1]?.slice(0, 3)} ${selectedBill.year}`
-                            : "—"}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[13px]">
-                          {selectedBill
-                            ? getServiceLabel(selectedBill.serviceType)
-                            : "—"}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[13px] font-semibold">
-                          {selectedBill
-                            ? currency.format(selectedBill.netAmount)
-                            : "—"}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <section
+                  aria-label="Payment allocation preview"
+                  className="grid gap-3 rounded-lg border border-slate-200 p-3"
+                >
+                  <div className="flex flex-wrap justify-between gap-2 text-sm">
+                    <span className="font-semibold text-slate-700">
+                      Total outstanding
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {currency.format(outstandingTotal)}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="min-w-[560px] w-full text-left">
+                      <thead className="bg-slate-50">
+                        <tr>
+                          {[
+                            "Bill period",
+                            "Service",
+                            "Balance",
+                            "Applied",
+                            "After payment",
+                          ].map((heading) => (
+                            <th
+                              className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-500"
+                              key={heading}
+                            >
+                              {heading}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paymentAllocationPreview.allocations.map(
+                          (allocation) => (
+                            <tr key={allocation.billId}>
+                              <td className="whitespace-nowrap px-3 py-2 text-[13px]">
+                                {months[allocation.bill.month - 1]?.slice(0, 3)}{" "}
+                                {allocation.bill.year}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[13px]">
+                                {getServiceLabel(allocation.bill.serviceType)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[13px]">
+                                {currency.format(allocation.bill.balance)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[13px] font-semibold">
+                                {currency.format(allocation.amountApplied)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[13px]">
+                                {currency.format(
+                                  Math.max(
+                                    0,
+                                    Number(allocation.bill.balance) -
+                                      allocation.amountApplied,
+                                  ),
+                                )}
+                              </td>
+                            </tr>
+                          ),
+                        )}
+                        {paymentAllocationPreview.allocations.length === 0 && (
+                          <tr>
+                            <td
+                              className="px-3 py-4 text-center text-xs text-slate-500"
+                              colSpan={5}
+                            >
+                              Enter an amount to preview its oldest-first
+                              allocation.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {paymentAllocationPreview.creditAdded > 0 && (
+                    <p className="m-0 text-xs text-amber-800">
+                      Extra credit:{" "}
+                      {currency.format(paymentAllocationPreview.creditAdded)}
+                    </p>
+                  )}
+                  <p className="m-0 text-xs text-slate-500">
+                    Payment is applied to the oldest outstanding bills first,
+                    across Internet and Cable.
+                  </p>
+                </section>
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
                     Receipt ID <span className="text-red-600">*</span>
@@ -1857,35 +1964,11 @@ function UserCollectionsContent() {
                     />
                   </label>
                   <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                    Connection Type <span className="text-red-600">*</span>
-                    <select
-                      className={fieldClasses}
-                      onChange={(event) => {
-                        const bill = unpaidBills.find(
-                          (entry) => entry._id === event.target.value,
-                        );
-                        setSelectedBillId(event.target.value);
-                        setReceivedAmount(String(bill?.balance ?? ""));
-                      }}
-                      required
-                      value={selectedBillId}
-                    >
-                      {unpaidBills.map((bill) => (
-                        <option key={bill._id} value={bill._id}>
-                          {getServiceLabel(bill.serviceType)} ·{" "}
-                          {months[bill.month - 1]?.slice(0, 3)} {bill.year}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                    {markingBillPaid ? "Full Balance" : "Receive Amount"}{" "}
-                    <span className="text-red-600">*</span>
+                    Receive Amount <span className="text-red-600">*</span>
                     <input
                       className={fieldClasses}
                       min="0.01"
                       onChange={(event) => setReceivedAmount(event.target.value)}
-                      readOnly={markingBillPaid}
                       required
                       step="0.01"
                       type="number"
@@ -1915,10 +1998,6 @@ function UserCollectionsContent() {
                     </select>
                   </label>
                 </div>
-                <p className="m-0 text-xs leading-relaxed text-slate-500">
-                  Any amount above the selected bill balance becomes credit for
-                  the same service and is applied to its next bill.
-                </p>
                 {paymentMutation.error && (
                   <p
                     className={`${noticeClasses} border-red-200 bg-red-50 text-red-800`}
@@ -1947,9 +2026,7 @@ function UserCollectionsContent() {
                   >
                     {paymentMutation.isPending
                       ? "Saving…"
-                      : markingBillPaid
-                        ? "Mark paid"
-                        : "Receive"}
+                      : "Receive"}
                   </button>
                 </div>
               </form>

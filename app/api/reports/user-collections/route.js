@@ -104,25 +104,51 @@ export async function GET(request) {
         select:
           "userNumber month year netAmount amountReceived creditApplied deletedAt",
       })
+      .populate({
+        path: "allocations.bill",
+        select: "month year paymentType",
+      })
       .sort({ receivedAt: 1 })
       .lean();
 
     const rows = payments
       .filter((payment) => payment.customer)
-      .map((payment) => ({
-        _id: String(payment._id),
-        billNumber: payment.bill?.userNumber ?? payment.customer.userNumber,
-        internetId: payment.customer.internetId,
-        name: payment.customer.name,
-        address: payment.customer.address,
-        month: payment.bill?.month,
-        year: payment.bill?.year,
-        amount: Number(payment.amountReceived || 0),
-        collectionType: payment.paymentType,
-        receivedAt: payment.receivedAt,
-        status: payment.bill ? getBillStatus(payment.bill) : "UNPAID",
-        receivedBy: payment.receivedByName || "—",
-      }))
+      .map((payment) => {
+        const allocationBills = (payment.allocations ?? [])
+          .map((allocation) => allocation.bill)
+          .filter(Boolean);
+        const periods = [
+          ...new Set(
+            (allocationBills.length > 0
+              ? allocationBills
+              : payment.bill
+                ? [payment.bill]
+                : []
+            ).map((bill) => `${bill.month}/${bill.year}`),
+          ),
+        ];
+        const paymentTypes = [
+          ...new Set(allocationBills.map((bill) => bill.paymentType)),
+        ];
+        return {
+          _id: String(payment._id),
+          billNumber: payment.bill?.userNumber ?? payment.customer.userNumber,
+          internetId: payment.customer.internetId,
+          name: payment.customer.name,
+          address: payment.customer.address,
+          month: payment.bill?.month,
+          year: payment.bill?.year,
+          billPeriods: periods.join(", "),
+          amount: Number(payment.amountReceived || 0),
+          collectionType:
+            paymentTypes.length > 1
+              ? "MULTIPLE"
+              : paymentTypes[0] ?? payment.paymentType,
+          receivedAt: payment.receivedAt,
+          status: payment.bill ? getBillStatus(payment.bill) : "UNPAID",
+          receivedBy: payment.receivedByName || "—",
+        };
+      })
       .sort((left, right) => compareRows(sortBy, left, right));
 
     return Response.json({

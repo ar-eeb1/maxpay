@@ -4,6 +4,7 @@ const offlinePaymentReviewSchema = new mongoose.Schema(
   {
     clientPaymentId: { type: String, required: true, unique: true },
     receiptId: { type: String, required: true, trim: true },
+    allocationMode: { type: Boolean, default: false },
     customer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Customer",

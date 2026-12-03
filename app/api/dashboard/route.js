@@ -237,6 +237,11 @@ export async function GET(request) {
             select:
               "userNumber customerName internetId serviceType paymentType month year netAmount amountReceived creditApplied",
           })
+          .populate({
+            path: "allocations.bill",
+            select:
+              "userNumber customerName internetId serviceType paymentType month year netAmount amountReceived creditApplied",
+          })
           .sort({ receivedAt: 1, createdAt: 1 })
           .lean(),
       ]);

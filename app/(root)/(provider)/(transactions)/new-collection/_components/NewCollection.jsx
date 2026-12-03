@@ -4,6 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { generateReceiptId } from "@/lib/receiptId";
+import {
+  allocateAmountAcrossBills,
+  sortBillsOldestFirst,
+} from "@/lib/paymentAllocation";
 
 const fieldClasses =
   "min-h-10 w-full rounded-md border border-sky-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-sky-500 focus:ring-4 focus:ring-sky-100";
@@ -77,11 +81,6 @@ function getId(value) {
   return String(typeof value === "object" ? value?._id ?? "" : value ?? "");
 }
 
-function getServiceLabel(type) {
-  if (type === "BOTH") return "Internet + Cable";
-  return type === "CABLE" ? "Cable" : "Internet";
-}
-
 function getBillTypeLabel(type) {
   return paymentTypeLabels[type] ?? type ?? "—";
 }
@@ -105,7 +104,6 @@ export default function NewCollection() {
   const [searchText, setSearchText] = useState("");
   const [submittedSearch, setSubmittedSearch] = useState("");
   const [selectedUserId, setSelectedUserId] = useState("");
-  const [selectedBillId, setSelectedBillId] = useState("");
   const [receivedAmount, setReceivedAmount] = useState(null);
   const [transactionTypeId, setTransactionTypeId] = useState("");
   const [receiptId, setReceiptId] = useState("");
@@ -167,14 +165,25 @@ export default function NewCollection() {
   const users = usersQuery.data ?? [];
   const userData = userQuery.data;
   const user = userData?.user;
-  const bills = (userData?.bills ?? []).filter((bill) => !bill.deletedAt);
-  const dueBills = bills.filter((bill) => bill.balance > 0);
-  const selectedBill =
-    dueBills.find((bill) => bill._id === selectedBillId) ?? dueBills[0];
+  const bills = sortBillsOldestFirst(
+    (userData?.bills ?? []).filter((bill) => !bill.deletedAt),
+  );
+  const dueBills = sortBillsOldestFirst(
+    bills.filter((bill) => bill.balance > 0),
+  );
+  const totalOutstanding = dueBills.reduce(
+    (total, bill) => total + Number(bill.balance || 0),
+    0,
+  );
+  const selectedBill = dueBills[0];
   const amountValue =
     receivedAmount === null
-      ? String(selectedBill?.balance ?? "")
+      ? String(totalOutstanding || "")
       : receivedAmount;
+  const paymentAllocationPreview = allocateAmountAcrossBills(
+    dueBills,
+    Number(amountValue),
+  );
   const selectedTransactionType =
     transactionTypes.find((type) => type._id === transactionTypeId) ??
     transactionTypes[0];
@@ -194,6 +203,7 @@ export default function NewCollection() {
           transactionTypeId: cashTypeId,
           receiptId: id,
           receivedAt,
+          allocateAcrossBills: true,
           amountReceived: Number(amount),
           remarks: "",
         }),
@@ -228,7 +238,6 @@ export default function NewCollection() {
 
   function selectUser(record) {
     setSelectedUserId(record._id);
-    setSelectedBillId("");
     setReceivedAmount(null);
     setTransactionTypeId("");
     setReceiptId(generateReceiptId());
@@ -240,16 +249,9 @@ export default function NewCollection() {
 
   function closeUser() {
     setSelectedUserId("");
-    setSelectedBillId("");
     setPaymentMessage("");
     setLastReceiptId("");
     paymentMutation.reset();
-  }
-
-  function selectBill(billId) {
-    const bill = dueBills.find((entry) => entry._id === billId);
-    setSelectedBillId(billId);
-    setReceivedAmount(bill ? String(bill.balance) : "");
   }
 
   function collectPayment(event) {
@@ -420,7 +422,7 @@ export default function NewCollection() {
                 </span>
                 <span className="mt-1 block truncate text-xs font-semibold text-slate-700">
                   {record.dueSummary ||
-                    `No unpaid bills · ${getServiceLabel(record.connectionType)}`}
+                    "No unpaid bills"}
                 </span>
               </span>
               <span className="grid justify-items-end gap-2 text-right">
@@ -531,6 +533,14 @@ export default function NewCollection() {
                 </p>
               ) : (
                 <>
+                  <div className="flex flex-wrap justify-between gap-2 bg-slate-50 px-3 py-2 text-sm">
+                    <span className="font-semibold text-slate-700">
+                      Total outstanding
+                    </span>
+                    <span className="font-bold text-slate-900">
+                      {currency.format(totalOutstanding)}
+                    </span>
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="min-w-[540px] w-full border-collapse text-center text-xs">
                       <thead>
@@ -538,7 +548,9 @@ export default function NewCollection() {
                           {[
                             "Month/Year",
                             "PayType",
-                            "ColType",
+                            "Service",
+                            "Amount",
+                            "Paid",
                             "Status",
                             "Balance",
                           ].map((heading) => (
@@ -551,31 +563,8 @@ export default function NewCollection() {
                       <tbody>
                         {bills.map((bill) => (
                           <tr
-                            className={`border-b border-slate-100 ${
-                              bill.balance > 0
-                                ? "cursor-pointer hover:bg-sky-50"
-                                : ""
-                            } ${
-                              bill._id === selectedBill?._id
-                                ? "bg-sky-50"
-                                : ""
-                            }`}
+                            className="border-b border-slate-100"
                             key={bill._id}
-                            aria-selected={bill._id === selectedBill?._id}
-                            onClick={() => {
-                              if (bill.balance > 0) selectBill(bill._id);
-                            }}
-                            onKeyDown={(event) => {
-                              if (
-                                bill.balance > 0 &&
-                                (event.key === "Enter" || event.key === " ")
-                              ) {
-                                event.preventDefault();
-                                selectBill(bill._id);
-                              }
-                            }}
-                            role={bill.balance > 0 ? "button" : undefined}
-                            tabIndex={bill.balance > 0 ? 0 : undefined}
                           >
                             <td className="whitespace-nowrap px-2 py-2.5">
                               {months[bill.month - 1]?.slice(0, 3)} {bill.year}
@@ -585,6 +574,18 @@ export default function NewCollection() {
                             </td>
                             <td className="whitespace-nowrap px-2 py-2.5">
                               {getBillServiceLabel(bill.serviceType)}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2.5">
+                              {currency.format(bill.netAmount)}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-2.5">
+                              {currency.format(
+                                Math.max(
+                                  0,
+                                  Number(bill.netAmount || 0) -
+                                    Number(bill.balance || 0),
+                                ),
+                              )}
                             </td>
                             <td className="whitespace-nowrap px-2 py-2.5 lowercase">
                               {billStatusLabels[bill.status] ?? bill.status}
@@ -598,7 +599,7 @@ export default function NewCollection() {
                           <tr>
                             <td
                               className="px-3 py-8 text-slate-500"
-                              colSpan={5}
+                              colSpan={7}
                             >
                               No bill history.
                             </td>
@@ -614,9 +615,7 @@ export default function NewCollection() {
                   >
                     <div className="grid grid-cols-2 gap-2">
                       <div className="grid min-h-11 place-items-center rounded border border-sky-500 px-2 text-center text-xs">
-                        {selectedBill
-                          ? getBillServiceLabel(selectedBill.serviceType)
-                          : "No balance"}
+                        Total due: {currency.format(totalOutstanding)}
                       </div>
                       <div className="grid min-h-11 place-items-center rounded border border-sky-500 px-2 text-center text-xs">
                         {selectedBill?.userNumber ?? user?.userNumber ?? "—"}
@@ -658,6 +657,54 @@ export default function NewCollection() {
                       type="number"
                       value={amountValue}
                     />
+                    <div className="grid gap-1 rounded bg-slate-50 p-2 text-xs sm:col-span-2">
+                      <p className="m-0 font-semibold text-slate-700">
+                        Oldest-first allocation
+                      </p>
+                      {paymentAllocationPreview.allocations.length > 0 ? (
+                        paymentAllocationPreview.allocations.map(
+                          (allocation) => (
+                            <p
+                              className="m-0 flex flex-wrap justify-between gap-2 text-slate-600"
+                              key={allocation.billId}
+                            >
+                              <span>
+                                {months[allocation.bill.month - 1]?.slice(
+                                  0,
+                                  3,
+                                )}{" "}
+                                {allocation.bill.year} ·{" "}
+                                {getBillServiceLabel(
+                                  allocation.bill.serviceType,
+                                )}
+                              </span>
+                              <span>
+                                {currency.format(allocation.amountApplied)}{" "}
+                                applied ·{" "}
+                                {currency.format(
+                                  Math.max(
+                                    0,
+                                    Number(allocation.bill.balance) -
+                                      allocation.amountApplied,
+                                  ),
+                                )}{" "}
+                                left
+                              </span>
+                            </p>
+                          ),
+                        )
+                      ) : (
+                        <p className="m-0 text-slate-500">
+                          Enter an amount to preview the allocation.
+                        </p>
+                      )}
+                      {paymentAllocationPreview.creditAdded > 0 && (
+                        <p className="m-0 text-amber-800">
+                          Extra credit:{" "}
+                          {currency.format(paymentAllocationPreview.creditAdded)}
+                        </p>
+                      )}
+                    </div>
                     {!isOnline && (
                       <p className="m-0 text-xs text-amber-800 sm:col-span-2">
                         Connect to the internet to record a payment.

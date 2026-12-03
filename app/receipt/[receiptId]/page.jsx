@@ -36,6 +36,26 @@ function formatReceiptDate(value) {
       }).format(date);
 }
 
+function getPaymentAllocations(payment) {
+  if (payment?.allocations?.length) {
+    return payment.allocations.filter((allocation) => allocation.bill);
+  }
+  return payment?.bill
+    ? [{ bill: payment.bill, amountApplied: payment.amountApplied }]
+    : [];
+}
+
+function getBillPeriod(bill) {
+  if (!bill) return "—";
+  return new Date(
+    Date.UTC(bill.year, bill.month - 1, 1),
+  ).toLocaleDateString(undefined, {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 export default function ReceiptPage() {
   const { receiptId } = useParams();
   const router = useRouter();
@@ -50,6 +70,17 @@ export default function ReceiptPage() {
   const payment = receiptQuery.data;
   const customer = payment?.customer;
   const bill = payment?.bill;
+  const allocations = getPaymentAllocations(payment);
+  const allocationServices = [
+    ...new Set(
+      allocations.map((allocation) =>
+        allocation.bill.serviceType === "CABLE" ? "Cable" : "Internet",
+      ),
+    ),
+  ];
+  const allocationPeriods = [
+    ...new Set(allocations.map((allocation) => getBillPeriod(allocation.bill))),
+  ];
   const remainingBalance = payment ? getReceiptBalance(payment) : null;
   const phone = recipient ?? customer?.cell1 ?? "";
   const whatsappNumber = phone.replace(/\D/g, "");
@@ -58,8 +89,12 @@ export default function ReceiptPage() {
         "MaxPay payment receipt",
         `Receipt: ${payment.receiptId}`,
         `Customer: ${customer.name} (ID ${customer.userNumber ?? "—"})`,
-        `Service: ${bill.serviceType === "CABLE" ? "Cable" : "Internet"}`,
-        `Bill: ${new Date(Date.UTC(bill.year, bill.month - 1, 1)).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}`,
+        `Service: ${allocationServices.join(" + ") || (bill.serviceType === "CABLE" ? "Cable" : "Internet")}`,
+        `Bill: ${allocationPeriods.join(", ") || getBillPeriod(bill)}`,
+        ...allocations.map(
+          (allocation) =>
+            `Applied: ${getBillPeriod(allocation.bill)} ${allocation.bill.serviceType === "CABLE" ? "Cable" : "Internet"} ${currency.format(allocation.amountApplied)}`,
+        ),
         `Cash type: ${payment.transactionTypeTitle || payment.transactionTypeName}`,
         `Amount received: ${currency.format(payment.amountReceived)}`,
         `Balance remaining: ${remainingBalance === null ? "—" : currency.format(remainingBalance)}`,
@@ -202,21 +237,62 @@ export default function ReceiptPage() {
             value={[customer.cell1, customer.cell2].filter(Boolean).join(" / ") || "—"}
           />
           <ReceiptField label="Address" value={customer.address || "—"} />
-          <ReceiptField label="Service" value={bill.serviceType === "CABLE" ? "Cable" : "Internet"} />
+          <ReceiptField
+            label="Service"
+            value={
+              allocationServices.join(" + ") ||
+              (bill.serviceType === "CABLE" ? "Cable" : "Internet")
+            }
+          />
           <ReceiptField
             label="Bill period"
-            value={new Date(
-              Date.UTC(bill.year, bill.month - 1, 1),
-            ).toLocaleDateString(undefined, {
-              month: "long",
-              year: "numeric",
-              timeZone: "UTC",
-            })}
+            value={allocationPeriods.join(", ") || getBillPeriod(bill)}
           />
           <ReceiptField label="Received date & time" value={formatReceiptDate(payment.receivedAt)} />
           <ReceiptField label="Cash type" value={`${payment.transactionTypeTitle || payment.transactionTypeName} · ${payment.transactionChannel}`} />
           <ReceiptField label="Received by" value={payment.receivedByName || "—"} />
         </section>
+
+        {allocations.length > 1 && (
+          <section className="grid gap-2">
+            <h2 className="m-0 text-sm font-bold text-slate-800">
+              Applied to bills
+            </h2>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[400px] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
+                    <th className="px-2 py-2 font-semibold">Bill period</th>
+                    <th className="px-2 py-2 font-semibold">Service</th>
+                    <th className="px-2 py-2 text-right font-semibold">
+                      Amount applied
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allocations.map((allocation) => (
+                    <tr
+                      className="border-b border-slate-100"
+                      key={allocation.bill._id}
+                    >
+                      <td className="px-2 py-2">
+                        {getBillPeriod(allocation.bill)}
+                      </td>
+                      <td className="px-2 py-2">
+                        {allocation.bill.serviceType === "CABLE"
+                          ? "Cable"
+                          : "Internet"}
+                      </td>
+                      <td className="px-2 py-2 text-right font-semibold">
+                        {currency.format(allocation.amountApplied)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         <section className="grid gap-3 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <ReceiptField
@@ -225,7 +301,7 @@ export default function ReceiptPage() {
             strong
           />
           <ReceiptField
-            label="Applied to bill"
+            label={allocations.length > 1 ? "Applied to bills" : "Applied to bill"}
             value={currency.format(payment.amountApplied)}
           />
           <ReceiptField

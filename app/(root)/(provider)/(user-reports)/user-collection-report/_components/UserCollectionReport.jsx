@@ -18,6 +18,7 @@ const collectionTypeLabels = {
   MONTHLY: "Monthly",
   NEW_AMOUNT: "New Amount",
   RECHARGE: "Recharge",
+  MULTIPLE: "Multiple",
 };
 const statusLabels = {
   PAID: "Paid",
@@ -84,7 +85,7 @@ function downloadCsv(rows, fromDate, toDate) {
     ["ID", (row) => row.internetId],
     ["Name", (row) => row.name],
     ["Address", (row) => row.address],
-    ["Month/Year", (row) => formatMonthYear(row.month, row.year)],
+    ["Bill Periods", (row) => row.billPeriods || formatMonthYear(row.month, row.year)],
     ["Amount", (row) => row.amount],
     ["Collection Type", (row) => collectionTypeLabels[row.collectionType]],
     ["Receiving Date", (row) => formatDate(row.receivedAt)],
@@ -390,7 +391,7 @@ export default function UserCollectionReport() {
                   "ID",
                   "Name",
                   "Address",
-                  "Month/Year",
+                  "Bill Periods",
                   "Amount",
                   "Collection Type",
                   "Receiving Date",
@@ -449,7 +450,7 @@ export default function UserCollectionReport() {
                     </td>
                     <td className="max-w-56 px-2.5 py-2">{row.address}</td>
                     <td className="whitespace-nowrap px-2.5 py-2">
-                      {formatMonthYear(row.month, row.year)}
+                      {row.billPeriods || formatMonthYear(row.month, row.year)}
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2">
                       {amountFormat.format(row.amount)}

@@ -17,6 +17,11 @@ import {
   roundMoney,
 } from "@/lib/billing";
 import withMongoTransaction from "@/lib/withMongoTransaction";
+import {
+  allocateAmountAcrossBills,
+  getBillOutstandingBalance,
+  sortBillsOldestFirst,
+} from "@/lib/paymentAllocation";
 
 export async function POST(request, { params }) {
   const { customerId } = await params;
@@ -36,6 +41,7 @@ export async function POST(request, { params }) {
   const clientPaymentId =
     typeof input?.clientPaymentId === "string" ? input.clientPaymentId : "";
   const isOfflinePayment = input?.offlinePayment === true;
+  const allocateAcrossBills = input?.allocateAcrossBills === true;
   const receiptId = String(input?.receiptId ?? "").trim();
   const receivedAtInput = String(input?.receivedAt ?? "");
   const receivedDate = String(input?.receivedDate ?? "");
@@ -52,8 +58,11 @@ export async function POST(request, { params }) {
   if (
     isOfflinePayment &&
     (!/^[\da-f-]{36}$/i.test(clientPaymentId) ||
-      !Number.isFinite(Number(input?.expectedBalance)) ||
-      Number(input.expectedBalance) < 0)
+      (allocateAcrossBills
+        ? !Number.isFinite(Number(input?.expectedOutstanding)) ||
+          Number(input.expectedOutstanding) < 0
+        : !Number.isFinite(Number(input?.expectedBalance)) ||
+          Number(input.expectedBalance) < 0))
   ) {
     return Response.json(
       { error: "Offline payment sync details are invalid." },
@@ -183,35 +192,65 @@ export async function POST(request, { params }) {
         );
       }
 
-      const balance = getBillBalance(bill);
-      const expectedBalance = Number(input?.expectedBalance);
+      const targetBills = allocateAcrossBills
+        ? sortBillsOldestFirst(
+            await Bill.find({
+              customer: customerId,
+              deletedAt: null,
+            }).session(session),
+          )
+        : [bill];
+      const totalOutstanding = roundMoney(
+        targetBills.reduce(
+          (total, targetBill) => total + getBillBalance(targetBill),
+          0,
+        ),
+      );
+      const currentBalance = allocateAcrossBills
+        ? totalOutstanding
+        : getBillBalance(bill);
+      const expectedBalance = Number(
+        allocateAcrossBills
+          ? input?.expectedOutstanding
+          : input?.expectedBalance,
+      );
       const hasBalanceConflict =
         isOfflinePayment &&
         (Boolean(bill.deletedAt) ||
           !transactionType ||
           transactionType.status !== "ACTIVATED" ||
-          Math.round(balance * 100) !== Math.round(expectedBalance * 100));
+          Math.round(currentBalance * 100) !==
+            Math.round(expectedBalance * 100));
 
       if (hasBalanceConflict) {
         const reason = bill.deletedAt
           ? "The selected bill was deleted after this device downloaded data."
           : !transactionType || transactionType.status !== "ACTIVATED"
             ? "The selected transaction type is no longer active."
-            : `The bill balance changed from ${expectedBalance.toFixed(2)} to ${balance.toFixed(2)} while this device was offline.`;
+            : allocateAcrossBills
+              ? `The total outstanding changed from ${expectedBalance.toFixed(2)} to ${currentBalance.toFixed(2)} while this device was offline.`
+              : `The bill balance changed from ${expectedBalance.toFixed(2)} to ${currentBalance.toFixed(2)} while this device was offline.`;
+        const reviewBill =
+          allocateAcrossBills
+            ? targetBills.find(
+                (targetBill) => getBillBalance(targetBill) > 0,
+              ) ?? bill
+            : bill;
         const [review] = await OfflinePaymentReview.create(
           [
             {
+              allocationMode: allocateAcrossBills,
               clientPaymentId,
               receiptId,
               customer: customer._id,
-              bill: bill._id,
-              serviceType: bill.serviceType,
-              paymentType: bill.paymentType,
-              month: bill.month,
-              year: bill.year,
-              netAmount: bill.netAmount,
+              bill: reviewBill._id,
+              serviceType: reviewBill.serviceType,
+              paymentType: reviewBill.paymentType,
+              month: reviewBill.month,
+              year: reviewBill.year,
+              netAmount: reviewBill.netAmount,
               expectedBalance,
-              actualBalance: balance,
+              actualBalance: currentBalance,
               transactionType: transactionTypeId,
               transactionTypeName:
                 transactionType?.name ??
@@ -262,24 +301,48 @@ export async function POST(request, { params }) {
         );
       }
 
-      if (balance <= 0) {
+      if (currentBalance <= 0) {
         throw new BillingError(
           409,
           "BILL_ALREADY_PAID",
-          "This bill has no remaining balance.",
+          "This user has no remaining balance.",
         );
       }
 
       const amountReceived = roundedAmount;
-      const amountApplied = Math.min(balance, amountReceived);
-      const balanceAfter = roundMoney(Math.max(0, balance - amountApplied));
-      const creditAdded = roundMoney(amountReceived - amountApplied);
-      bill.amountReceived = roundMoney(bill.amountReceived + amountApplied);
-      await bill.save({ session });
+      const allocationResult = allocateAmountAcrossBills(
+        targetBills,
+        amountReceived,
+      );
+      const allocations = allocationResult.allocations;
+      const amountApplied = allocationResult.amountApplied;
+      const creditAdded = allocationResult.creditAdded;
+      const primaryBill = allocations[0]?.bill ?? bill;
+
+      for (const allocation of allocations) {
+        const allocatedBill = targetBills.find(
+          (targetBill) => String(targetBill._id) === allocation.billId,
+        );
+        if (!allocatedBill) continue;
+        allocatedBill.amountReceived = roundMoney(
+          Number(allocatedBill.amountReceived || 0) +
+            allocation.amountApplied,
+        );
+        await allocatedBill.save({ session });
+      }
+
+      const balanceAfter = allocateAcrossBills
+        ? roundMoney(
+            targetBills.reduce(
+              (total, targetBill) => total + getBillBalance(targetBill),
+              0,
+            ),
+          )
+        : getBillBalance(primaryBill);
 
       if (creditAdded > 0) {
         const creditField =
-          bill.serviceType === "INTERNET"
+          primaryBill.serviceType === "INTERNET"
             ? "internetCreditBalance"
             : "cableCreditBalance";
         const creditResult = await Customer.updateOne(
@@ -297,10 +360,15 @@ export async function POST(request, { params }) {
           {
             clientPaymentId: isOfflinePayment ? clientPaymentId : undefined,
             receiptId,
-            bill: bill._id,
-            customer: bill.customer,
-            serviceType: bill.serviceType,
-            paymentType: bill.paymentType,
+            bill: primaryBill._id,
+            allocateAcrossBills,
+            allocations: allocations.map((allocation) => ({
+              bill: allocation.bill._id,
+              amountApplied: allocation.amountApplied,
+            })),
+            customer: primaryBill.customer,
+            serviceType: primaryBill.serviceType,
+            paymentType: primaryBill.paymentType,
             transactionType: transactionType._id,
             transactionTypeName:
               transactionType?.name ??

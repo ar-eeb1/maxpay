@@ -120,20 +120,9 @@ export async function GET(request) {
       const current = billsByCustomer.get(customerKey) ?? {
         dueAmount: 0,
         dueBillCount: 0,
-        dueSummary: "",
       };
       current.dueAmount += balance;
       current.dueBillCount += 1;
-      if (!current.dueSummary) {
-        const collectionType = {
-          MONTHLY: "Monthly",
-          NEW_AMOUNT: "New Amount",
-          RECHARGE: "Recharge",
-        }[bill.paymentType] ?? bill.paymentType;
-        const serviceType =
-          bill.serviceType === "CABLE" ? "Cable" : "Internet";
-        current.dueSummary = `${collectionType} ${serviceType} = ${balance}`;
-      }
       billsByCustomer.set(customerKey, current);
     }
 
@@ -147,7 +136,9 @@ export async function GET(request) {
         ...user,
         dueAmount: Math.round(due.dueAmount * 100) / 100,
         dueBillCount: due.dueBillCount,
-        dueSummary: due.dueSummary,
+        dueSummary: due.dueBillCount
+          ? `${due.dueBillCount} outstanding bill${due.dueBillCount === 1 ? "" : "s"}`
+          : "",
         collectionStatus: due.dueAmount > 0 ? "UNPAID" : "PAID",
       };
     });

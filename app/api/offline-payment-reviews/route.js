@@ -10,6 +10,10 @@ import { getServerSession } from "next-auth";
 import mongoose from "mongoose";
 import { USER_ROLES } from "@/lib/userRoles";
 import { isValidReceiptId } from "@/lib/receiptId";
+import {
+  allocateAmountAcrossBills,
+  sortBillsOldestFirst,
+} from "@/lib/paymentAllocation";
 
 async function requireAdmin() {
   const session = await getServerSession(authOptions);
@@ -114,7 +118,7 @@ export async function PATCH(request) {
         };
       }
 
-      const [customer, bill] = await Promise.all([
+      const [customer, reviewBill] = await Promise.all([
         Customer.findOne({
           _id: review.customer,
           deletedAt: null,
@@ -124,7 +128,7 @@ export async function PATCH(request) {
           customer: review.customer,
         }).session(mongoSession),
       ]);
-      if (!customer || !bill) {
+      if (!customer || (!review.allocationMode && !reviewBill)) {
         return {
           status: 409,
           error:
@@ -132,23 +136,65 @@ export async function PATCH(request) {
         };
       }
 
-      const currentBalance = bill.deletedAt ? 0 : getBillBalance(bill);
-      const amountApplied =
+      const outstandingBills = review.allocationMode
+        ? sortBillsOldestFirst(
+            await Bill.find({
+              customer: review.customer,
+              deletedAt: null,
+            }).session(mongoSession),
+          )
+        : [reviewBill];
+      const currentBalance = review.allocationMode
+        ? roundMoney(
+            outstandingBills.reduce(
+              (total, currentBill) => total + getBillBalance(currentBill),
+              0,
+            ),
+          )
+        : reviewBill.deletedAt
+          ? 0
+          : getBillBalance(reviewBill);
+      const allocationResult =
         resolution === "APPLIED_TO_BILL"
-          ? Math.min(currentBalance, review.amountReceived)
-          : 0;
-      const balanceAfter = roundMoney(
-        Math.max(0, currentBalance - amountApplied),
-      );
-      const creditAdded = roundMoney(review.amountReceived - amountApplied);
-      if (amountApplied > 0) {
-        bill.amountReceived = roundMoney(bill.amountReceived + amountApplied);
-        await bill.save({ session: mongoSession });
+          ? allocateAmountAcrossBills(
+              outstandingBills,
+              review.amountReceived,
+            )
+          : { allocations: [], amountApplied: 0, creditAdded: 0 };
+      const allocations = allocationResult.allocations;
+      const amountApplied = allocationResult.amountApplied;
+      const primaryBill =
+        allocations[0]?.bill ?? reviewBill ?? outstandingBills[0];
+      if (!primaryBill) {
+        return {
+          status: 409,
+          error: "No bill is available to record this offline payment.",
+        };
       }
+      for (const allocation of allocations) {
+        const allocatedBill = outstandingBills.find(
+          (currentBill) => String(currentBill._id) === allocation.billId,
+        );
+        if (!allocatedBill) continue;
+        allocatedBill.amountReceived = roundMoney(
+          Number(allocatedBill.amountReceived || 0) +
+            allocation.amountApplied,
+        );
+        await allocatedBill.save({ session: mongoSession });
+      }
+      const balanceAfter = review.allocationMode
+        ? roundMoney(
+            outstandingBills.reduce(
+              (total, currentBill) => total + getBillBalance(currentBill),
+              0,
+            ),
+          )
+        : roundMoney(Math.max(0, currentBalance - amountApplied));
+      const creditAdded = roundMoney(review.amountReceived - amountApplied);
 
       if (creditAdded > 0) {
         const creditField =
-          review.serviceType === "INTERNET"
+          primaryBill.serviceType === "INTERNET"
             ? "internetCreditBalance"
             : "cableCreditBalance";
         await Customer.updateOne(
@@ -163,10 +209,15 @@ export async function PATCH(request) {
           {
             clientPaymentId: review.clientPaymentId,
             receiptId,
-            bill: review.bill,
+            bill: primaryBill._id,
+            allocateAcrossBills: review.allocationMode,
+            allocations: allocations.map((allocation) => ({
+              bill: allocation.bill._id,
+              amountApplied: allocation.amountApplied,
+            })),
             customer: review.customer,
-            serviceType: review.serviceType,
-            paymentType: review.paymentType,
+            serviceType: primaryBill.serviceType,
+            paymentType: primaryBill.paymentType,
             transactionType: review.transactionType,
             transactionTypeName: review.transactionTypeName,
             transactionTypeTitle: review.transactionTypeTitle,

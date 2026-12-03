@@ -29,6 +29,11 @@ export async function GET(_request, { params }) {
         select:
           "serviceType paymentType month year netAmount amountReceived creditApplied deletedAt",
       })
+      .populate({
+        path: "allocations.bill",
+        select:
+          "serviceType paymentType month year netAmount amountReceived creditApplied deletedAt",
+      })
       .lean();
     if (!payment || !payment.customer || !payment.bill) {
       return Response.json({ error: "Receipt not found." }, { status: 404 });

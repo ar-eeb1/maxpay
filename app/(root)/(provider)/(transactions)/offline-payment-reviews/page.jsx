@@ -162,17 +162,34 @@ export default function OfflinePaymentReviewsPage() {
                   </div>
 
                   <div className="grid gap-3 rounded-lg bg-slate-50 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                    <ReviewField label="Bill period" value={billPeriod(review.bill)} />
                     <ReviewField
-                      label="Service"
-                      value={review.serviceType === "CABLE" ? "Cable" : "Internet"}
+                      label={review.allocationMode ? "Oldest bill period" : "Bill period"}
+                      value={billPeriod(review.bill)}
                     />
                     <ReviewField
-                      label="Expected balance"
+                      label="Service"
+                      value={
+                        review.allocationMode
+                          ? "All services"
+                          : review.serviceType === "CABLE"
+                            ? "Cable"
+                            : "Internet"
+                      }
+                    />
+                    <ReviewField
+                      label={
+                        review.allocationMode
+                          ? "Expected total balance"
+                          : "Expected balance"
+                      }
                       value={currency.format(review.expectedBalance)}
                     />
                     <ReviewField
-                      label="Current balance"
+                      label={
+                        review.allocationMode
+                          ? "Current total balance"
+                          : "Current balance"
+                      }
                       value={currency.format(balance)}
                     />
                     <ReviewField
@@ -227,7 +244,11 @@ export default function OfflinePaymentReviewsPage() {
                     </button>
                     <button
                       className="min-h-10 rounded-lg bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
-                      disabled={isPending || !review.bill || review.bill.deletedAt}
+                      disabled={
+                        isPending ||
+                        !review.bill ||
+                        (!review.allocationMode && review.bill.deletedAt)
+                      }
                       onClick={() =>
                         resolveMutation.mutate({
                           review,
@@ -236,7 +257,9 @@ export default function OfflinePaymentReviewsPage() {
                       }
                       type="button"
                     >
-                      Apply to bill
+                      {review.allocationMode
+                        ? "Apply oldest-first"
+                        : "Apply to bill"}
                       {balance > 0
                         ? ` · ${currency.format(Math.min(balance, review.amountReceived))}`
                         : " · no balance"}

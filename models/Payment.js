@@ -20,6 +20,17 @@ const paymentSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    allocations: [
+      {
+        bill: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Bill",
+          required: true,
+        },
+        amountApplied: { type: Number, min: 0.01, required: true },
+      },
+    ],
+    allocateAcrossBills: { type: Boolean, default: false },
     customer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Customer",

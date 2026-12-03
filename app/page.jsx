@@ -96,18 +96,32 @@ function groupByBill(payments) {
   const groups = new Map();
   for (const p of payments) {
     if (!p.customer || !p.bill) continue;
-    const key = String(p.bill._id);
-    const g = groups.get(key) ?? {
-      bill: p.bill,
-      customer: p.customer,
-      amountReceived: 0,
-      amountApplied: 0,
-      payments: [],
-    };
-    g.amountReceived += Number(p.amountReceived) || 0;
-    g.amountApplied += Number(p.amountApplied) || 0;
-    g.payments.push(p);
-    groups.set(key, g);
+    const allocations =
+      p.allocations?.length > 0
+        ? p.allocations
+        : [{ bill: p.bill, amountApplied: p.amountApplied }];
+    for (const allocation of allocations) {
+      const bill = allocation.bill;
+      if (!bill) continue;
+      const amountApplied = Number(allocation.amountApplied) || 0;
+      const key = String(bill._id);
+      const g = groups.get(key) ?? {
+        bill,
+        customer: p.customer,
+        amountReceived: 0,
+        amountApplied: 0,
+        payments: [],
+      };
+      g.amountReceived += amountApplied;
+      g.amountApplied += amountApplied;
+      g.payments.push({
+        ...p,
+        bill,
+        amountReceived: amountApplied,
+        amountApplied,
+      });
+      groups.set(key, g);
+    }
   }
   return [...groups.values()].map((g) => ({
     ...g,
