@@ -95,6 +95,14 @@ paymentSchema.index(
   },
 );
 
+const cachedPaymentModel = mongoose.models.Payment;
+if (
+  cachedPaymentModel &&
+  !cachedPaymentModel.schema.path("allocations")?.schema.path("bill")
+) {
+  mongoose.deleteModel("Payment");
+}
+
 const Payment =
   mongoose.models.Payment || mongoose.model("Payment", paymentSchema);
 
