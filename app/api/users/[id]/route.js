@@ -1,8 +1,5 @@
-import Bill from "@/models/Bill";
 import Customer from "@/models/Customer";
-import Payment from "@/models/Payment";
 import withMongoTransaction from "@/lib/withMongoTransaction";
-import User from "@/models/User";
 import {
   syncLinkedUserAccount,
   UserAccountError,
@@ -34,7 +31,10 @@ export async function PATCH(request, { params }) {
 
   try {
     const userId = await withMongoTransaction(async (session) => {
-      const user = await Customer.findById(id).session(session);
+      const user = await Customer.findOne({
+        _id: id,
+        deletedAt: null,
+      }).session(session);
       if (!user) return null;
 
       Object.assign(user, updates);
@@ -54,7 +54,10 @@ export async function PATCH(request, { params }) {
     if (!userId) {
       return Response.json({ error: "User not found." }, { status: 404 });
     }
-    const user = await Customer.findById(userId);
+    const user = await Customer.findOne({ _id: userId, deletedAt: null });
+    if (!user) {
+      return Response.json({ error: "User not found." }, { status: 404 });
+    }
     await populateUser(user);
 
     return Response.json({ data: user });
@@ -88,29 +91,30 @@ export async function DELETE(_request, { params }) {
 
   try {
     const result = await withMongoTransaction(async (session) => {
-      const user = await Customer.findById(id).session(session);
+      const user = await Customer.findOne({
+        _id: id,
+        deletedAt: null,
+      }).session(session);
       if (!user) return { status: 404, error: "User not found." };
 
-      const [hasBillingHistory, hasPaymentHistory] = await Promise.all([
-        Bill.exists({ customer: user._id }).session(session),
-        Payment.exists({ customer: user._id }).session(session),
-      ]);
-      if (
-        hasBillingHistory ||
-        hasPaymentHistory ||
-        user.internetCreditBalance > 0 ||
-        user.cableCreditBalance > 0
-      ) {
-        return {
-          status: 409,
-          error:
-            "This user has bill or credit history and cannot be deleted. Deactivate the user instead.",
-        };
+      const deletedAt = user.deletedAt ?? new Date();
+      if (!user.deletedAt) {
+        await Customer.updateOne(
+          { _id: user._id, deletedAt: null },
+          { $set: { deletedAt } },
+          { session },
+        );
       }
-
-      await User.deleteOne({ customer: user._id }, { session });
-      await user.deleteOne({ session });
-      return { data: { _id: user._id } };
+      await syncLinkedUserAccount({
+        role: "CUSTOMER",
+        referenceField: "customer",
+        referenceId: user._id,
+        loginId: String(user.userNumber),
+        name: user.name,
+        status: "DEACTIVATED",
+        session,
+      });
+      return { data: { _id: user._id, deletedAt } };
     });
     if (result.error) {
       return Response.json({ error: result.error }, { status: result.status });

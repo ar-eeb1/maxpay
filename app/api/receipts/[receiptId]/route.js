@@ -21,6 +21,7 @@ export async function GET(_request, { params }) {
     const payment = await Payment.findOne({ receiptId })
       .populate({
         path: "customer",
+        match: { deletedAt: null },
         select: "userNumber internetId name address cell1 cell2",
       })
       .populate({

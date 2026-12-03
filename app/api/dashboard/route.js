@@ -198,6 +198,16 @@ export async function GET(request) {
             },
           },
           {
+            $lookup: {
+              from: Customer.collection.name,
+              localField: "customer",
+              foreignField: "_id",
+              as: "customer",
+            },
+          },
+          { $unwind: "$customer" },
+          { $match: { "customer.deletedAt": null } },
+          {
             $group: {
               _id: null,
               receivedThisMonth: { $sum: "$amountReceived" },
@@ -218,6 +228,7 @@ export async function GET(request) {
         })
           .populate({
             path: "customer",
+            match: { deletedAt: null },
             select: "userNumber internetId name cell1 sublocality",
             populate: { path: "sublocality", select: "sublocalityName" },
           })
@@ -251,7 +262,7 @@ export async function GET(request) {
         },
         receivedThisMonth: paymentStatsResult[0]?.receivedThisMonth ?? 0,
         openingBalance: balanceResult[0]?.openingBalance ?? 0,
-        dayPayments,
+        dayPayments: dayPayments.filter((payment) => payment.customer),
       },
     });
   } catch (error) {

@@ -621,7 +621,7 @@ function UserCollectionsContent() {
   });
 
   const paymentMutation = useMutation({
-    mutationFn: async (receiptWindow) => {
+    mutationFn: async ({ receiptWindow, receivedAt }) => {
       if (!accountId || !user || !selectedBill || !selectedTransactionType) {
         throw new Error("Select a saved customer, unpaid bill, and cash type.");
       }
@@ -646,7 +646,7 @@ function UserCollectionsContent() {
         transactionTypeTitle: selectedTransactionType.title,
         transactionChannel: selectedTransactionType.transactionType,
         amountReceived: Number(receivedAmount),
-        receivedAt: new Date(receivedAtLocal).toISOString(),
+        receivedAt,
         remarks: "",
           receivedByName: session?.user?.name ?? "Recovery Officer",
         });
@@ -1774,9 +1774,14 @@ function UserCollectionsContent() {
                 className="grid gap-4"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  paymentMutation.mutate(
-                    isNativeApp ? null : window.open("", "_blank"),
-                  );
+                  const receivedAt = new Date();
+                  setReceivedAtLocal(getLocalDateTimeValue(receivedAt));
+                  paymentMutation.mutate({
+                    receiptWindow: isNativeApp
+                      ? null
+                      : window.open("", "_blank"),
+                    receivedAt: receivedAt.toISOString(),
+                  });
                 }}
               >
                 <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -1842,13 +1847,10 @@ function UserCollectionsContent() {
                     />
                   </label>
                   <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                    Receiving Date &amp; Time <span className="text-red-600">*</span>
+                    Receiving Date &amp; Time (automatic)
                     <input
                       className={fieldClasses}
-                      onChange={(event) =>
-                        setReceivedAtLocal(event.target.value)
-                      }
-                      required
+                      disabled
                       step="1"
                       type="datetime-local"
                       value={receivedAtLocal}

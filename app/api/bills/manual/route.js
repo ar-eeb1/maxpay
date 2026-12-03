@@ -64,11 +64,14 @@ export async function POST(request) {
 
   try {
     const result = await withMongoTransaction(async (session) => {
-      const customer = await Customer.findById(customerId)
+      const customer = await Customer.findOne({
+        _id: customerId,
+        deletedAt: null,
+      })
         .populate(CUSTOMER_BILL_POPULATE)
         .session(session);
 
-      if (!customer || customer.deletedAt) {
+      if (!customer) {
         throw new BillingError(404, "USER_NOT_FOUND", "User not found.");
       }
       if (!customerHasService(customer, serviceType)) {

@@ -39,7 +39,11 @@ export async function GET() {
   try {
     await connectDB();
     const records = await OfflinePaymentReview.find({ status: "OPEN" })
-      .populate("customer", "userNumber internetId name cell1 address")
+      .populate({
+        path: "customer",
+        match: { deletedAt: null },
+        select: "userNumber internetId name cell1 address",
+      })
       .populate(
         "bill",
         "serviceType paymentType month year netAmount amountReceived creditApplied deletedAt",
@@ -47,7 +51,9 @@ export async function GET() {
       .populate("receivedBy", "name operatorId cell")
       .sort({ createdAt: 1 })
       .lean();
-    return Response.json({ data: records });
+    return Response.json({
+      data: records.filter((record) => record.customer),
+    });
   } catch (error) {
     console.error("Unable to load offline payment reviews:", error);
     return Response.json(
@@ -109,7 +115,10 @@ export async function PATCH(request) {
       }
 
       const [customer, bill] = await Promise.all([
-        Customer.findById(review.customer).session(mongoSession),
+        Customer.findOne({
+          _id: review.customer,
+          deletedAt: null,
+        }).session(mongoSession),
         Bill.findOne({
           _id: review.bill,
           customer: review.customer,

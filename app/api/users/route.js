@@ -39,7 +39,7 @@ export async function GET() {
   try {
     await connectDB();
     const records = await populateUsers(
-      Customer.find({}).sort({ createdAt: -1 }),
+      Customer.find({ deletedAt: null }).sort({ createdAt: -1 }),
     );
 
     return Response.json({ data: records });
@@ -71,9 +71,15 @@ export async function POST(request) {
         { session },
       );
       if (record.status === "ACTIVE") {
-        const customer = await Customer.findById(record._id)
+        const customer = await Customer.findOne({
+          _id: record._id,
+          deletedAt: null,
+        })
           .populate(CUSTOMER_BILL_POPULATE)
           .session(session);
+        if (!customer) {
+          throw new BillingError(404, "USER_NOT_FOUND", "User not found.");
+        }
         const { month, year } = getCurrentBillingPeriod();
 
         for (const serviceType of ["INTERNET", "CABLE"]) {
@@ -108,7 +114,10 @@ export async function POST(request) {
       });
       return record._id;
     });
-    const record = await Customer.findById(recordId);
+    const record = await Customer.findOne({ _id: recordId, deletedAt: null });
+    if (!record) {
+      return Response.json({ error: "User not found." }, { status: 404 });
+    }
     await populateUser(record);
 
     return Response.json({ data: record }, { status: 201 });

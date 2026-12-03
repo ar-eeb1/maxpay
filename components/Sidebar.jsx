@@ -39,7 +39,7 @@ export default function Sidebar() {
   return (
     <aside
       aria-label="Main navigation"
-      className={`fixed inset-y-0 left-0 z-20 flex h-screen w-[200px] shrink-0 -translate-x-full flex-col overflow-hidden rounded-tr-[30px] border-r border-slate-200 bg-white px-[10px] py-[18px] shadow-[3px_0_16px_rgba(34,45,60,0.04)] transition-transform duration-200 md:sticky md:top-0 md:translate-x-0 ${
+      className={`fixed inset-y-0 left-0 z-20 flex h-screen w-[200px] shrink-0 -translate-x-full flex-col overflow-hidden rounded-tr-[30px] border-r border-slate-200 bg-white px-[10px] py-[18px] shadow-[3px_0_16px_rgba(34,45,60,0.04)] transition-transform duration-200 print:hidden md:sticky md:top-0 md:translate-x-0 ${
         isMobileOpen ? "translate-x-0" : ""
       }`}
     >
@@ -170,6 +170,18 @@ function NavIcon({ name }) {
       <>
         <circle cx="9" cy="8" r="3" />
         <path d="M3.5 19v-1.5a5.5 5.5 0 0 1 11 0V19zM16 5.5a3 3 0 0 1 0 5.8m1 3a4.5 4.5 0 0 1 3.5 4.4V19h-4" />
+      </>
+    ),
+    logs: (
+      <>
+        <path d="M8 5h12v15H8zM4 8v14h12" />
+        <path d="M11 9h6m-6 4h6m-6 4h4" />
+      </>
+    ),
+    reports: (
+      <>
+        <path d="M5 3h10l4 4v14H5z" />
+        <path d="M14 3v5h5M8 12h8m-8 4h8m-8 4h5" />
       </>
     ),
   };

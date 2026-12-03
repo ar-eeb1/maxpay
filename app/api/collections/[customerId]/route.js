@@ -15,6 +15,7 @@ import { authOptions } from "@/lib/authOptions";
 import { getCollectionAccess } from "@/lib/collectionAccess";
 
 const USER_DETAIL_POPULATE = [
+  { path: "box", select: "boxNumber" },
   { path: "internetPackage", select: "packageName salePrice" },
   { path: "cablePackage", select: "packageName salePrice" },
   { path: "sublocality", select: "sublocalityName" },
@@ -32,10 +33,13 @@ export async function GET(_request, { params }) {
       return Response.json({ error: "Authentication required." }, { status: 401 });
     }
     await connectDB();
-    const customer = await Customer.findById(customerId)
+    const customer = await Customer.findOne({
+      _id: customerId,
+      deletedAt: null,
+    })
       .populate(USER_DETAIL_POPULATE)
       .lean();
-    if (!customer || customer.deletedAt) {
+    if (!customer) {
       return Response.json({ error: "User not found." }, { status: 404 });
     }
     const access = await getCollectionAccess(session, customer);

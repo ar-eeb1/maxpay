@@ -40,6 +40,16 @@ function formatInstallationDate(value) {
   return `${day}/${month}/${year}`;
 }
 
+function formatDeletedAt(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "an unknown date"
+    : new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(date);
+}
+
 function formatAmount(value) {
   if (value == null || value === "") return "—";
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(
@@ -132,9 +142,14 @@ export default function UsersDetailsManager() {
       requestJson(`/api/users/${id}`, {
         method: "DELETE",
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["users"] });
-      setSuccessMessage("User deleted successfully.");
+    onSuccess: async (result) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["users"] }),
+        queryClient.invalidateQueries({ queryKey: ["deleted-users"] }),
+      ]);
+      setSuccessMessage(
+        `User deleted on ${formatDeletedAt(result.deletedAt)}. View it under Logs > Deleted Users.`,
+      );
     },
   });
 
@@ -503,7 +518,7 @@ export default function UsersDetailsManager() {
               onClick={() => {
                 const record = actionMenu.record;
                 setActionMenu(null);
-                if (window.confirm(`Delete user ${record.name || record.internetId}? This cannot be undone.`)) {
+                if (window.confirm(`Delete user ${record.name || record.internetId}? They will no longer appear in Active or Inactive users.`)) {
                   deleteMutation.reset();
                   deleteMutation.mutate(record._id);
                 }
